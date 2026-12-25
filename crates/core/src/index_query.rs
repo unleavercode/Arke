@@ -13,6 +13,7 @@
 //! | `*.*`, `report*`, `a*b`, `??.txt` | name patterns as in File Explorer: `*` any run of characters, `?` one character, the whole name ([`Wildcard`]) |
 //! | `file:`, `folder:` | files only / folders only |
 //! | `type:image`, `type:document;video` | file type ([`TypeFilter`]; `type:folder` is folders only) |
+//! | `res:4k`, `resolution:1080p`, `res:720p`, `res:540p`, `res:lq` | video short-side resolution |
 //! | `content:invoice`, `content:"due date"` | text inside files (this folder and subfolders only) |
 //!
 //! Unknown `xxx:` is treated as part of the name. With filters but no name, results are
@@ -140,6 +141,45 @@ impl TypeFilter {
     }
 }
 
+/// Minimum short-side resolution requested by `res:` / `resolution:`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResolutionFilter {
+    /// At least 3840 × 2160.
+    FourK,
+    /// At least 1920 × 1080.
+    P1080,
+    /// At least 1280 × 720.
+    P720,
+    /// At least 960 × 540.
+    P540,
+    /// Below 540p.
+    LowQuality,
+}
+
+impl ResolutionFilter {
+    /// Whether a known short side satisfies this filter.
+    pub const fn accepts(self, short_side: u32) -> bool {
+        match self {
+            Self::FourK => short_side >= 2160,
+            Self::P1080 => short_side >= 1080,
+            Self::P720 => short_side >= 720,
+            Self::P540 => short_side >= 540,
+            Self::LowQuality => short_side < 540,
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value.to_ascii_lowercase().as_str() {
+            "4k" => Self::FourK,
+            "1080p" => Self::P1080,
+            "720p" => Self::P720,
+            "540p" => Self::P540,
+            "lq" => Self::LowQuality,
+            _ => return None,
+        })
+    }
+}
+
 /// Parsed global search input: name text plus filters (see the module docs).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
@@ -155,6 +195,8 @@ pub struct Query {
     pub kind: Option<Kind>,
     /// File type groups from `type:` (any of them).
     pub types: Vec<TypeFilter>,
+    /// Video short-side resolution restriction.
+    pub resolution: Option<ResolutionFilter>,
     /// Text to find inside files (`content:`); may be empty while still being typed.
     pub content: Option<String>,
     /// Explorer-style name patterns (`*.*`, `a*b`, `x?`), compiled once by [`Self::parse`]; a
@@ -308,6 +350,7 @@ impl Query {
             || self.modified.is_some()
             || self.kind.is_some()
             || !self.types.is_empty()
+            || self.resolution.is_some()
             || !self.globs.is_empty()
     }
 
@@ -328,6 +371,7 @@ impl Query {
             && self.modified == other.modified
             && self.kind == other.kind
             && self.types == other.types
+            && self.resolution == other.resolution
             && self.globs == other.globs
             && self.content_needle() == other.content_needle()
     }
@@ -433,6 +477,16 @@ impl Query {
                     _ => false,
                 }
             }
+            "res" | "resolution" => match ResolutionFilter::parse(value) {
+                Some(resolution) => {
+                    self.resolution = Some(resolution);
+                    if !self.types.contains(&TypeFilter::Video) {
+                        self.types.push(TypeFilter::Video);
+                    }
+                    true
+                }
+                None => false,
+            },
             "content" => {
                 self.content = Some(value.replace('"', ""));
                 true
@@ -496,6 +550,11 @@ fn facet_of(token: &str) -> Option<Facet> {
     } else {
         Facet::Type
     })
+}
+
+fn is_resolution_condition(token: &str) -> bool {
+    let mut query = Query::default();
+    query.apply_filter(token, Clock::default()) && query.resolution.is_some()
 }
 
 /// Size chip presets.
@@ -584,7 +643,10 @@ fn state_of<T: Copy>(terms: &[&str], found: Option<T>) -> FacetState<T> {
 
 /// Type chip state: a single `type:x` (or `folder:`) is that preset.
 pub fn type_state(input: &str) -> FacetState<TypeFilter> {
-    let terms = facet_terms(input, Facet::Type);
+    let terms: Vec<_> = facet_terms(input, Facet::Type)
+        .into_iter()
+        .filter(|term| !is_resolution_condition(term))
+        .collect();
     let found = match terms.as_slice() {
         [term] => {
             let q = Query::parse(term, Clock::default());
@@ -636,7 +698,9 @@ pub fn set_facet(input: &str, facet: Facet, term: Option<&str>) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut placed = false;
     for (_, token) in tokens(input) {
-        if facet_of(token) == Some(facet) {
+        if facet_of(token) == Some(facet)
+            && !(facet == Facet::Type && is_resolution_condition(token))
+        {
             if !placed && let Some(term) = term {
                 out.push(term);
             }
@@ -1062,6 +1126,32 @@ mod tests {
     }
 
     #[test]
+    fn video_resolution_filters_parse_and_select_video_types() {
+        let cases = [
+            ("res:4k", ResolutionFilter::FourK),
+            ("resolution:4K", ResolutionFilter::FourK),
+            ("res:1080p", ResolutionFilter::P1080),
+            ("res:720p", ResolutionFilter::P720),
+            ("res:540p", ResolutionFilter::P540),
+            ("res:lq", ResolutionFilter::LowQuality),
+        ];
+        for (text, expected) in cases {
+            let query = Query::parse(text, tw());
+            assert_eq!(query.resolution, Some(expected), "{text}");
+            assert!(query.types.contains(&TypeFilter::Video), "{text}");
+            assert!(query.has_filters(), "{text}");
+            assert!(!query.is_empty(), "{text}");
+        }
+        assert!(ResolutionFilter::FourK.accepts(2160));
+        assert!(!ResolutionFilter::FourK.accepts(2159));
+        assert!(ResolutionFilter::P1080.accepts(1080));
+        assert!(ResolutionFilter::P720.accepts(720));
+        assert!(ResolutionFilter::P540.accepts(540));
+        assert!(ResolutionFilter::LowQuality.accepts(539));
+        assert!(!ResolutionFilter::LowQuality.accepts(540));
+    }
+
+    #[test]
     fn parses_names_and_filters() {
         let q = Query::parse("report ext:pdf;DOCX size:>10mb dm:today", tw());
         assert_eq!(q.text, "report");
@@ -1205,6 +1295,12 @@ mod tests {
         assert_eq!(
             type_state("folder:"),
             FacetState::Preset(TypeFilter::Folder)
+        );
+        assert_eq!(type_state("res:4k"), FacetState::Off);
+        assert_eq!(
+            set_facet("res:4k", Facet::Type, Some("type:image")),
+            "res:4k type:image",
+            "the Type chip leaves resolution conditions intact"
         );
         assert_eq!(type_state("*.pdf"), FacetState::Custom("*.pdf".into()));
         assert_eq!(type_state("report"), FacetState::Off);

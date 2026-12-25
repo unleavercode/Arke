@@ -116,6 +116,120 @@ pub(crate) fn thumb_cache() -> &'static ThumbCache {
     })
 }
 
+/// Persistent cache slot for the source video's dimensions (not a decoded thumbnail).
+const VIDEO_DIMENSIONS_PX: u32 = u32::MAX - 2;
+const VIDEO_DIMENSIONS_MAGIC: &[u8; 8] = b"ARKVM001";
+
+fn video_dimensions_key(path: &Path, entry: &Entry) -> Option<ThumbKey> {
+    (arke_core::filetype::kind_for_extension(entry.extension()) == FileKind::Video
+        && entry.size > 0)
+        .then(|| ThumbKey {
+            path: path.to_path_buf(),
+            modified: entry.modified,
+            size: entry.size,
+            px: VIDEO_DIMENSIONS_PX,
+            video_thumbnail_percent: None,
+            video_thumbnail_percentages: Vec::new(),
+            video_thumbnail_exact_percent: None,
+        })
+}
+
+fn decode_video_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() != 16 || &bytes[..8] != VIDEO_DIMENSIONS_MAGIC {
+        return None;
+    }
+    let width = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+    let height = u32::from_le_bytes(bytes[12..16].try_into().ok()?);
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+pub(crate) fn cache_video_dimensions(path: &Path, entry: &Entry, dimensions: (u32, u32)) {
+    let Some(key) = video_dimensions_key(path, entry) else {
+        return;
+    };
+    let mut record = VIDEO_DIMENSIONS_MAGIC.to_vec();
+    record.extend_from_slice(&dimensions.0.to_le_bytes());
+    record.extend_from_slice(&dimensions.1.to_le_bytes());
+    let _ = thumb_cache().load_record(&key, || Some(record));
+}
+
+/// Video dimensions from the persistent thumbnail metadata cache, or from `ffprobe` on this
+/// background caller's thread. The cache key changes with the file's modified time or size.
+/// Reads cached video dimensions, then probes with `ffprobe` on this background caller's thread.
+pub(crate) fn video_dimensions_with_percentages(
+    path: &Path,
+    entry: &Entry,
+    percentages: &[f64],
+) -> Option<(u32, u32)> {
+    if let Some(key) = MediaKey::at(path.to_path_buf(), entry, Some(VIDEO_FRAME_PX))
+        .filter(MediaKey::is_video_clip)
+        .map(|key| {
+            key.with_video_thumbnail_percentages(percentages)
+                .thumb_key()
+        })
+        && let Some(record) = thumb_cache().load_record(&key, || None)
+        && let Some((_, (Some(dimensions), _))) =
+            record.as_deref().and_then(decode_video_frame_record)
+    {
+        return Some(dimensions);
+    }
+    let key = video_dimensions_key(path, entry)?;
+    let bytes = thumb_cache().load_record(&key, || {
+        let mut command = std::process::Command::new("ffprobe");
+        command.args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=s=x:p=0",
+        ]);
+        command.arg(path);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            command.creation_flags(0x0800_0000);
+        }
+        let output = match command.output() {
+            Ok(output) => output,
+            Err(error) => {
+                log::warn!("failed to run ffprobe for {}: {error}", path.display());
+                return None;
+            }
+        };
+        if !output.status.success() {
+            log::warn!(
+                "ffprobe failed to read dimensions for {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            return None;
+        }
+        let dimensions = String::from_utf8_lossy(&output.stdout);
+        let Some((width, height)) = dimensions.trim().split_once('x') else {
+            log::warn!("ffprobe returned invalid dimensions for {}", path.display());
+            return None;
+        };
+        let (width, height) = match (width.parse::<u32>(), height.parse::<u32>()) {
+            (Ok(width), Ok(height)) => (width, height),
+            _ => {
+                log::warn!("ffprobe returned invalid dimensions for {}", path.display());
+                return None;
+            }
+        };
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let mut record = VIDEO_DIMENSIONS_MAGIC.to_vec();
+        record.extend_from_slice(&width.to_le_bytes());
+        record.extend_from_slice(&height.to_le_bytes());
+        Some(record)
+    })?;
+    decode_video_dimensions(&bytes)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum MediaKind {
     Thumbnail,

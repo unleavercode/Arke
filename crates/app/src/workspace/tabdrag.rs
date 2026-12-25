@@ -119,6 +119,7 @@ pub(super) struct FavoriteDrag {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum PlaceRow {
     Pinned(PathBuf, usize),
+    SavedSearch(PathBuf, String),
     After(usize),
 }
 

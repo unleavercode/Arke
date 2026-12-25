@@ -108,7 +108,7 @@ macro_rules! settings {
 
 settings! {
     plain:
-        pinned favorites quick_access_seen recycle_pinned one_tab_per_folder
+        pinned saved_searches favorites quick_access_seen recycle_pinned one_tab_per_folder
         double_click_closes_tab preview_pane
         external_preview external_preview_switch global_search search_skip_build_dirs
         search_history remember_folders remember_commands home_recent_files search_network
@@ -183,5 +183,19 @@ mod tests {
             [3.0, 5.0, 10.0]
         );
         assert_eq!(super::super::parse_video_thumbnail_percentages("0"), [0.0]);
+    }
+
+    #[test]
+    fn saved_searches_round_trip_through_settings() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"saved_searches":[{"root_path":"C:\\Movies","query":"res:4k","name":"4K Movies"}]}"#,
+        )
+        .expect("saved search settings");
+        assert_eq!(settings.saved_searches.len(), 1);
+        assert_eq!(settings.saved_searches[0].root_path, r"C:\Movies");
+        assert_eq!(settings.saved_searches[0].query, "res:4k");
+        assert_eq!(settings.saved_searches[0].name, "4K Movies");
+        let encoded = serde_json::to_value(&settings).expect("serialize settings");
+        assert_eq!(encoded["saved_searches"][0]["query"], "res:4k");
     }
 }

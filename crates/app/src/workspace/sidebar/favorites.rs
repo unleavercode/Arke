@@ -15,7 +15,9 @@ use super::pin_drag::start_pin_drag;
 use super::sections::{section_id, section_rule};
 use super::tiles::tile_icon_size;
 use super::tree::TreeIcon;
-use super::{DraggedPin, FileDropTarget as _, Sidebar, SidebarAction, display_name, place_icon};
+use super::{
+    DraggedPin, FileDropTarget as _, Sidebar, SidebarAction, SidebarEvent, display_name, place_icon,
+};
 use crate::a11y::A11yExt as _;
 use crate::assets::{Icon, folder_glyph};
 use crate::explorer::drop_policy::{Role, Target as DropTarget};
@@ -25,6 +27,7 @@ use crate::settings::{PinSlot, SettingsStore, SidebarSection};
 use crate::shell::Place;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
+use crate::workspace::TooltipBelowExt as _;
 use crate::workspace::pindrop::{self, PinArea, PinDrops as _};
 use crate::workspace::tabdrag::PlaceRow;
 use crate::workspace::{DraggedTab, Workspace};
@@ -209,6 +212,7 @@ impl Sidebar {
         let renaming = self.favorite_rename.is_some();
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let pinned = settings.pinned.clone();
+        let saved_searches = settings.saved_searches.clone();
         // Collapsed, Favorites keeps only its heading: the tiles go with the list (#648). While a
         // favorite is renamed it is drawn open, so the box shows (Rename from Home, #795).
         let collapsed = settings.is_collapsed(SidebarSection::Favorites) && !renaming;
@@ -231,7 +235,11 @@ impl Sidebar {
             && self.favorite_drag.started_on_tile();
         // Nothing to head (no tile, no row, nothing dragged to the list): no heading, and no
         // placeholder text. "Add to favorites" makes it appear.
-        let heading = !list_hidden && (!favorites.is_empty() || !pinned.is_empty() || tile_dragged);
+        let heading = !list_hidden
+            && (!favorites.is_empty()
+                || !pinned.is_empty()
+                || !saved_searches.is_empty()
+                || tile_dragged);
         // Collapsed to its heading: the tiles and the list under it are not drawn.
         let folded = heading && collapsed;
         // The current folder is a favorite on show: its own row or tile is the selected one (#424).
@@ -339,6 +347,15 @@ impl Sidebar {
             pinned_keys
                 .extend((0..pinned_rows.len() - row_at).map(|n| PlaceRow::Pinned(path.clone(), n)));
         }
+        if !list_hidden && !folded {
+            for search in &saved_searches {
+                pinned_rows.push(self.render_saved_search(search, cx));
+                pinned_keys.push(PlaceRow::SavedSearch(
+                    search.root_path.clone(),
+                    search.query.clone(),
+                ));
+            }
+        }
         let mut out = Vec::new();
         if heading {
             // Under the Home row a rule sets Favorites apart from it, as above the other sections;
@@ -421,6 +438,80 @@ impl Sidebar {
                 }),
         );
         (out, Some(start))
+    }
+
+    fn render_saved_search(
+        &self,
+        search: &crate::settings::SavedSearch,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let root_path = search.root_path.clone();
+        let query = search.query.clone();
+        let open_root = root_path.clone();
+        let open_query = query.clone();
+        let remove_root = root_path.clone();
+        let remove_query = query.clone();
+        let label = search.name.clone();
+        div()
+            .id(format!("saved-search:{}:{}", root_path.display(), query))
+            .a11y_lazy(gpui::Role::TreeItem, || label.clone())
+            .h(theme::h_row_side())
+            .px(theme::s_8())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme::s_6())
+            .rounded(theme::r_8())
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::wash()))
+            .child(
+                svg()
+                    .path(Icon::Search.path())
+                    .size(theme::icon())
+                    .flex_none()
+                    .text_color(theme::signal()),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(
+                div()
+                    .id(format!(
+                        "remove-saved-search:{}:{}",
+                        root_path.display(),
+                        query
+                    ))
+                    .a11y_button(t!(
+                        "sidebar.remove_saved_search",
+                        name = search.name.clone()
+                    ))
+                    .size(theme::s_20())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme::r_4())
+                    .hover(|s| s.bg(theme::wash_strong()))
+                    .child(
+                        svg()
+                            .path(Icon::Close.path())
+                            .size(theme::icon_sm())
+                            .text_color(theme::text_muted()),
+                    )
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(SidebarEvent::UnpinSearch {
+                            root_path: remove_root.clone(),
+                            query: remove_query.clone(),
+                        });
+                    })),
+            )
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.emit(SidebarEvent::OpenSearch {
+                    root_path: open_root.clone(),
+                    query: open_query.clone(),
+                });
+            }))
+            .tooltip_below(search.root_path.display().to_string())
+            .into_any_element()
     }
 
     /// Physical size a favorite's custom icon, drawn `size` wide, is asked for at: by the

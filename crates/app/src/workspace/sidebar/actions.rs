@@ -39,6 +39,24 @@ impl Workspace {
             SidebarEvent::OpenMiddle { path, modifiers } => {
                 self.open_middle_clicked(path.clone(), *modifiers, window, cx);
             }
+            SidebarEvent::OpenSearch { root_path, query } => {
+                self.open_clicked(root_path.clone(), gpui::Modifiers::default(), window, cx);
+                self.active_view().update(cx, |explorer, cx| {
+                    explorer.activate_saved_search(root_path.clone(), query.clone(), cx);
+                });
+            }
+            SidebarEvent::UnpinSearch { root_path, query } => {
+                SettingsStore::global(cx).update(cx, |store, cx| {
+                    store.update(
+                        |settings| {
+                            settings.saved_searches.retain(|search| {
+                                search.root_path != *root_path || search.query != *query
+                            });
+                        },
+                        cx,
+                    );
+                });
+            }
             SidebarEvent::ToggleFolder { path, favorite } => {
                 self.toggle_expand(path.clone(), *favorite, cx);
             }

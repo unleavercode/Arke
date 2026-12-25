@@ -104,7 +104,6 @@ pub(super) fn thumbnails(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyEl
     )
 }
 
-
 /// Positions of the frames used for video thumbnails and hover scrubbing.
 pub(super) fn video_thumbnail_percentages(
     p: &Page<'_>,

@@ -812,6 +812,10 @@ pub(super) enum SidebarEvent {
         path: PathBuf,
         modifiers: gpui::Modifiers,
     },
+    /// Opens a saved recursive search from Favorites.
+    OpenSearch { root_path: PathBuf, query: String },
+    /// Removes a saved recursive search from Favorites.
+    UnpinSearch { root_path: PathBuf, query: String },
     /// The folder `path` of the tree under the favorites (`favorite`) or This PC is to expand
     /// or collapse.
     ToggleFolder { path: PathBuf, favorite: bool },
