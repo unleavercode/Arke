@@ -1755,8 +1755,16 @@ impl Explorer {
         let search_tx = events_tx.clone();
         // Below a drive or network location in "this PC" search, its index stands in for walking
         // all of it (#563).
-        let frame_percentages = crate::settings::SettingsStore::try_global(cx)
-            .map(|store| store.read(cx).settings.video_thumbnail_percentages.clone())
+        let frame_percentages: Vec<f64> = crate::settings::SettingsStore::try_global(cx)
+            .map(|store| {
+                store
+                    .read(cx)
+                    .settings
+                    .video_thumbnail_percentages
+                    .split(',')
+                    .filter_map(|part| part.trim().parse::<f64>().ok())
+                    .collect()
+            })
             .unwrap_or_default();
         let video_dimensions: arke_core::search::VideoDimensions = Arc::new(move |path, entry| {
             crate::media::video_dimensions_with_percentages(path, entry, &frame_percentages)
