@@ -35,6 +35,27 @@ fn token_width(label: &str, window: &Window) -> Pixels {
 }
 
 impl Explorer {
+    /// Loads a saved search after its root folder has been opened.
+    pub(crate) fn activate_saved_search(
+        &mut self,
+        root_path: std::path::PathBuf,
+        query: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter_terms.clear();
+        self.filter_input
+            .update(cx, |input, cx| input.set_text(query.clone(), cx));
+        self.query = query;
+        self.search.waiting = None;
+        self.search.global = false;
+        self.search.within = Some(root_path);
+        let was_searching = self.search.mode;
+        self.set_search_mode(true, cx);
+        if was_searching {
+            self.update_search(cx);
+        }
+    }
+
     /// The query the box holds: its tokens, then the text typed (without an IME composition,
     /// except a Korean syllable, see `TextInput::query_text`).
     pub(super) fn box_query(&self, cx: &App) -> String {
@@ -68,6 +89,71 @@ impl Explorer {
         self.filter_terms.extend(terms);
         self.filter_input
             .update(cx, |input, cx| input.replace_text(rest, cx));
+    }
+
+    /// Toggles the recursive search's 4K quick filter.
+    pub(super) fn toggle_4k(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = iq::Query::parse(&self.query, crate::platform::sys::clock());
+        let (mut terms, rest) = iq::take_conditions(&self.query, false);
+        terms.retain(|term| {
+            !matches!(
+                term.split_once(':'),
+                Some((key, _value))
+                    if (key.eq_ignore_ascii_case("res")
+                        || key.eq_ignore_ascii_case("resolution"))
+            )
+        });
+        if query.resolution != Some(iq::ResolutionFilter::FourK) {
+            terms.push("res:4k".to_owned());
+        }
+        self.write_query(iq::join_conditions(&terms, &rest), None, false, window, cx);
+    }
+
+    /// Saves the active local recursive search to the persisted Favorites list.
+    pub(super) fn pin_current_search(&self, cx: &mut Context<Self>) {
+        if !self.search.mode || self.search.global || self.query.trim().is_empty() {
+            return;
+        }
+        let Some(root_path) = self
+            .search
+            .within
+            .clone()
+            .or_else(|| self.current_path().map(std::path::Path::to_path_buf))
+        else {
+            return;
+        };
+        let folder = root_path
+            .file_name()
+            .unwrap_or(root_path.as_os_str())
+            .to_string_lossy();
+        let resolution = iq::Query::parse(&self.query, crate::platform::sys::clock()).resolution;
+        let name = match resolution {
+            Some(iq::ResolutionFilter::FourK) => format!("4K {folder}"),
+            Some(iq::ResolutionFilter::P1080) => format!("1080p {folder}"),
+            Some(iq::ResolutionFilter::P720) => format!("720p {folder}"),
+            Some(iq::ResolutionFilter::P540) => format!("540p {folder}"),
+            Some(iq::ResolutionFilter::LowQuality) => format!("LQ {folder}"),
+            None => format!("Search - {folder}"),
+        };
+        let saved = crate::settings::SavedSearch {
+            root_path,
+            query: self.query.clone(),
+            name,
+        };
+        crate::settings::SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |settings| {
+                    if let Some(existing) = settings.saved_searches.iter_mut().find(|search| {
+                        search.root_path == saved.root_path && search.query == saved.query
+                    }) {
+                        *existing = saved;
+                    } else {
+                        settings.saved_searches.push(saved);
+                    }
+                },
+                cx,
+            );
+        });
     }
 
     /// Removes token `ix`, or every token (`None`, from the token counting them).

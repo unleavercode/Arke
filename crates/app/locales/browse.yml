@@ -1079,6 +1079,10 @@ filter.date_year:
   it: Quest’anno
   pl: Ten rok
   uk: Цього року
+filter.quick_4k:
+  en: Toggle the 4K video filter
+filter.pin_search:
+  en: Pin search to Favorites
 filter.section:
   en: Filters
   zh-TW: 篩選條件

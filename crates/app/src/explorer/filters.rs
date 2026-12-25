@@ -305,6 +305,15 @@ fn state_label<T: Copy>(
 /// What a condition token in the search box says (`search_tokens.rs`): the preset's name
 /// ("Images", "This week"), or the term as typed.
 pub(super) fn condition_label(term: &str) -> String {
+    if let Some(resolution) = Query::parse(term, crate::platform::sys::clock()).resolution {
+        return match resolution {
+            iq::ResolutionFilter::FourK => "4K".to_owned(),
+            iq::ResolutionFilter::P1080 => "1080p".to_owned(),
+            iq::ResolutionFilter::P720 => "720p".to_owned(),
+            iq::ResolutionFilter::P540 => "540p".to_owned(),
+            iq::ResolutionFilter::LowQuality => "LQ".to_owned(),
+        };
+    }
     state_label(&iq::type_state(term), type_label)
         .or_else(|| state_label(&iq::size_state(term), size_label))
         .or_else(|| {

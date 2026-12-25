@@ -624,6 +624,9 @@ pub(in crate::explorer) fn media_details_of(
     }
     // The host couldn't be asked: nothing is remembered, so the next look asks again.
     let read = shell.media_details(path).ok()?;
+    if let Some(dimensions) = read.and_then(|details| details.resolution()) {
+        crate::media::cache_video_dimensions(path, entry, dimensions);
+    }
     let mut known = MEDIA_DETAILS.lock();
     if known.len() >= MEDIA_DETAILS_MAX {
         known.clear();

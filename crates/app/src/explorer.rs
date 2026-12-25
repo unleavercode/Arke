@@ -1755,12 +1755,19 @@ impl Explorer {
         let search_tx = events_tx.clone();
         // Below a drive or network location in "this PC" search, its index stands in for walking
         // all of it (#563).
-        let search = SearchService::with_index(
+        let frame_percentages = crate::settings::SettingsStore::try_global(cx)
+            .map(|store| store.read(cx).settings.video_thumbnail_percentages.clone())
+            .unwrap_or_default();
+        let video_dimensions: arke_core::search::VideoDimensions = Arc::new(move |path, entry| {
+            crate::media::video_dimensions_with_percentages(path, entry, &frame_percentages)
+        });
+        let search = SearchService::with_index_and_video_dimensions(
             Arc::clone(&services.fs),
             Arc::new(move |results| {
                 let _ = search_tx.send(AppEvent::Search(results));
             }),
             Some(Arc::new(crate::global_search::indexed_tree)),
+            Some(video_dimensions),
         );
         // Background results are handled in order on this foreground task; awaiting doesn't block
         // the UI thread.

@@ -119,6 +119,10 @@ pub type TreeSource =
 /// instead of reading it from the index or the disk again. Shared, never copied.
 pub type RootListing = Arc<Vec<Entry>>;
 
+/// Reads a video's dimensions, first from the persistent metadata cache and then, on a cache
+/// miss, from a background probe.
+pub type VideoDimensions = Arc<dyn Fn(&Path, &Entry) -> Option<(u32, u32)> + Send + Sync>;
+
 enum Cmd {
     Start {
         generation: Gen,
@@ -182,6 +186,7 @@ struct Unstarted {
     fs: Arc<dyn Fs>,
     sink: SearchSink,
     index: Option<TreeSource>,
+    video_dimensions: Option<VideoDimensions>,
     rx: flume::Receiver<Cmd>,
 }
 
@@ -194,6 +199,16 @@ impl SearchService {
     /// Like [`Self::new`], but a search below a folder that `index` covers takes the folder's
     /// items from it instead of walking all of it.
     pub fn with_index(fs: Arc<dyn Fs>, sink: SearchSink, index: Option<TreeSource>) -> Self {
+        Self::with_index_and_video_dimensions(fs, sink, index, None)
+    }
+
+    /// Like [`Self::with_index`], and resolves dimensions when a query has a resolution filter.
+    pub fn with_index_and_video_dimensions(
+        fs: Arc<dyn Fs>,
+        sink: SearchSink,
+        index: Option<TreeSource>,
+        video_dimensions: Option<VideoDimensions>,
+    ) -> Self {
         let (cmd, rx) = flume::unbounded();
         Self {
             cmd,
@@ -202,6 +217,7 @@ impl SearchService {
                 fs,
                 sink,
                 index,
+                video_dimensions,
                 rx,
             })),
             footprint: Arc::default(),
@@ -219,6 +235,7 @@ impl SearchService {
             fs,
             sink,
             index,
+            video_dimensions,
             rx,
         }) = self.unstarted.lock().take()
         else {
@@ -228,7 +245,17 @@ impl SearchService {
         let footprint = Arc::clone(&self.footprint);
         let spawned = std::thread::Builder::new()
             .name("search".into())
-            .spawn(move || coordinator(&fs, index, footprint, &sink, &rx, &wake_tx));
+            .spawn(move || {
+                coordinator(
+                    &fs,
+                    index,
+                    video_dimensions,
+                    footprint,
+                    &sink,
+                    &rx,
+                    &wake_tx,
+                )
+            });
         if let Err(err) = spawned {
             log::error!("failed to spawn search thread: {err}");
         }
@@ -360,6 +387,7 @@ type Notify = Arc<dyn Fn() + Send + Sync>;
 struct Coordinator {
     fs: Arc<dyn Fs>,
     index: Option<TreeSource>,
+    video_dimensions: Option<VideoDimensions>,
     notify: Notify,
     wake_pending: Arc<AtomicBool>,
     /// Made by the first search after one ended, dropped (threads and all) when it ends.
@@ -379,6 +407,7 @@ struct Coordinator {
 fn coordinator(
     fs: &Arc<dyn Fs>,
     index: Option<TreeSource>,
+    video_dimensions: Option<VideoDimensions>,
     footprint: Arc<Footprint>,
     sink: &SearchSink,
     rx: &flume::Receiver<Cmd>,
@@ -401,6 +430,7 @@ fn coordinator(
     let mut c = Coordinator {
         fs: Arc::clone(fs),
         index,
+        video_dimensions,
         notify,
         wake_pending,
         nucleo: None,
@@ -522,6 +552,7 @@ impl Coordinator {
                 show_hidden,
                 query: query.clone(),
                 index: self.index.clone(),
+                video_dimensions: self.video_dimensions.clone(),
                 root_items: parking_lot::Mutex::new(root_items),
             },
             Sink {
@@ -710,6 +741,7 @@ struct WalkSpec {
     query: Query,
     /// Takes the place of the walk where it covers the root.
     index: Option<TreeSource>,
+    video_dimensions: Option<VideoDimensions>,
     /// The root's own items as its pane lists them, taken (and so let go) by [`gather`] as soon
     /// as it has handed them over: the pane's list stays free to change in place meanwhile.
     root_items: parking_lot::Mutex<Option<RootListing>>,
@@ -901,7 +933,12 @@ fn walk_tree(
             list_threads,
             cancel,
             progress,
-            &mut |came| keep(sink, progress, came, &mut buf),
+            &mut |came| {
+                if !came_accepted(spec, came) {
+                    return ControlFlow::Continue(());
+                }
+                keep(sink, progress, came, &mut buf)
+            },
         );
         return;
     };
@@ -954,6 +991,9 @@ fn walk_tree(
             progress,
             &mut |came| {
                 let entry = came.entry();
+                if !came_accepted(spec, came) {
+                    return ControlFlow::Continue(());
+                }
                 if !crate::content::worth_reading(&entry) {
                     return ControlFlow::Continue(());
                 }
@@ -970,6 +1010,33 @@ fn walk_tree(
             },
         );
     });
+}
+
+/// Whether an item passes the query, resolving the optional media constraint on this background
+/// walk. `rel` is normalized for the platform before the resolver sees the path.
+fn came_accepted(spec: &WalkSpec, came: Came<'_>) -> bool {
+    let entry = came.entry();
+    if !entry_accepted(&spec.query, &entry) {
+        return false;
+    }
+    let Some(tier) = spec.query.resolution else {
+        return true;
+    };
+    let Some(resolve) = &spec.video_dimensions else {
+        return false;
+    };
+    let rel = match came {
+        Came::Listed { prefix, entry } => {
+            let mut path = PathBuf::from(prefix);
+            path.push(&*entry.name);
+            path
+        }
+        Came::Indexed(item) => rel_path(item.rel),
+    };
+    let path = spec.root.join(rel);
+    resolve(&path, &entry)
+        .map(|(width, height)| tier.accepts(width.min(height)))
+        .unwrap_or(false)
 }
 
 /// Takes each item a search comes across (that passes its filters); breaks when it can keep no
@@ -1063,9 +1130,11 @@ fn hand_root_items(
             dirs.push(PathBuf::from(&*entry.name));
         }
         progress.scanned.fetch_add(1, Ordering::Relaxed);
-        if (!filtered || entry_accepted(&spec.query, entry))
-            && found(Came::Listed { prefix: "", entry }).is_break()
-        {
+        let accepted = !filtered || entry_accepted(&spec.query, entry);
+        let accepted = accepted
+            && (spec.query.resolution.is_none()
+                || came_accepted(spec, Came::Listed { prefix: "", entry }));
+        if accepted && found(Came::Listed { prefix: "", entry }).is_break() {
             progress.truncated.store(true, Ordering::Relaxed);
             return None;
         }
@@ -1113,7 +1182,7 @@ fn from_index(
         }
         progress.scanned.fetch_add(1, Ordering::Relaxed);
         // Only a filter needs the item's entry made.
-        if (!filtered || entry_accepted(&spec.query, &item.entry()))
+        if (!filtered || came_accepted(spec, Came::Indexed(item)))
             && found(Came::Indexed(item)).is_break()
         {
             progress.truncated.store(true, Ordering::Relaxed);
@@ -1199,7 +1268,17 @@ fn walk_items(
                 let _ = work_tx.send(rel_dir.join(&*entry.name));
             }
             progress.scanned.fetch_add(1, Ordering::Relaxed);
-            if (!filtered || entry_accepted(&spec.query, &entry))
+            let accepted = !filtered || entry_accepted(&spec.query, &entry);
+            let accepted = accepted
+                && (spec.query.resolution.is_none()
+                    || came_accepted(
+                        spec,
+                        Came::Listed {
+                            prefix: &prefix,
+                            entry: &entry,
+                        },
+                    ));
+            if accepted
                 && found(Came::Listed {
                     prefix: &prefix,
                     entry: &entry,
@@ -2147,6 +2226,7 @@ mod tests {
             show_hidden: false,
             query: Query::parse("x", Clock::default()),
             index: None,
+            video_dimensions: None,
             root_items: parking_lot::Mutex::new(None),
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2229,6 +2309,35 @@ mod tests {
         let g = svc.set_query("cat ext:txt", Clock::default());
         assert_eq!(rels(&settle(&rx, g)), [r"pics\cat.txt"]);
         assert!(fs.read_dir_calls() > walks, "new filters walk again");
+    }
+
+    #[test]
+    fn resolution_filters_resolve_video_dimensions_during_the_walk() {
+        let fs = FakeFs::new();
+        fs.insert_dir(
+            "/videos",
+            vec![file("4k.mp4"), file("hd.mp4"), file("photo.jpg")],
+        );
+        let (sink, rx) = collect();
+        let dimensions: VideoDimensions = Arc::new(|path, _| match path.file_name()?.to_str()? {
+            "4k.mp4" => Some((3840, 2160)),
+            "hd.mp4" => Some((1920, 1080)),
+            _ => None,
+        });
+        let svc = SearchService::with_index_and_video_dimensions(
+            Arc::clone(&fs) as Arc<dyn Fs>,
+            sink,
+            None,
+            Some(dimensions),
+        );
+        let generation = svc.start(PathBuf::from("/videos"), false, "res:4k", Clock::default());
+        assert_eq!(rels(&settle(&rx, generation)), ["4k.mp4"]);
+        let generation = svc.set_query("resolution:1080p", Clock::default());
+        assert_eq!(
+            rels(&settle(&rx, generation)),
+            ["4k.mp4", "hd.mp4"],
+            "1080p is an inclusive minimum short side"
+        );
     }
 
     #[test]

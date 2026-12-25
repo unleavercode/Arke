@@ -966,6 +966,14 @@ impl TableTime {
     }
 }
 
+/// A recursive search pinned to Favorites.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SavedSearch {
+    pub(crate) root_path: PathBuf,
+    pub(crate) query: String,
+    pub(crate) name: String,
+}
+
 /// Parses the configured positions, keeping at most five valid percentages.
 pub(crate) fn parse_video_thumbnail_percentages(value: &str) -> Vec<f64> {
     let percentages: Vec<f64> =
@@ -997,6 +1005,8 @@ pub(crate) struct Settings {
     pub(crate) version: u32,
     /// Pinned folders that do not fit on the tiles: the list under the tiles, in user order.
     pub(crate) pinned: Vec<PathBuf>,
+    /// Recursive searches pinned below the folder favorites.
+    pub(crate) saved_searches: Vec<SavedSearch>,
     /// Favorites that are files (#348, #375), in `pinned` with the folders: their rows open the
     /// file instead of listing a folder, and they stay in the list, off the tiles. Kept apart so
     /// the sidebar never asks the disk which favorite is a file.
@@ -1396,6 +1406,7 @@ impl Default for Settings {
         Self {
             version: SETTINGS_VERSION,
             pinned: Vec::new(),
+            saved_searches: Vec::new(),
             favorites: None,
             quick_access_seen: None,
             recycle_pinned: true,

@@ -376,6 +376,8 @@ sidebar.favorites:
   it: Preferiti
   pl: Ulubione
   uk: Вибране
+sidebar.remove_saved_search:
+  en: Remove saved search %{name}
 sidebar.hide_section:
   en: Hide
   zh-TW: 隱藏
