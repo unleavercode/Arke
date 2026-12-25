@@ -169,7 +169,7 @@ pub(crate) fn video_dimensions_with_percentages(
         })
         && let Some(record) = thumb_cache().load_record(&key, || None)
         && let Some((_, (Some(dimensions), _))) =
-            record.as_ref().and_then(decode_video_frame_record)
+            decode_video_frame_record(&record)
     {
         return Some(dimensions);
     }
