@@ -1042,6 +1042,8 @@ pub(crate) struct Settings {
     /// its preview is open: a line for the pipe of `external_preview`, with `{file}` and `{sid}`
     /// (`external.rs`). Empty: nothing is sent (#145).
     pub(crate) external_preview_switch: String,
+    /// Optional VLC executable used by the random-moment folder background action.
+    pub(crate) vlc_path: String,
     /// Where the search box searches when Ctrl+F opens it (#513).
     pub(crate) search_default: crate::explorer::scope::Scope,
     /// Ctrl+T searches the whole PC. Needs an index, off by default.
@@ -1420,6 +1422,7 @@ impl Default for Settings {
             preview_pane: false,
             external_preview: String::new(),
             external_preview_switch: String::new(),
+            vlc_path: String::new(),
             search_default: crate::explorer::scope::Scope::default(),
             global_search: false,
             search_network: Vec::new(),

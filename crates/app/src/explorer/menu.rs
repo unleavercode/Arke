@@ -204,6 +204,10 @@ pub(crate) enum MenuCommand {
     Redo,
     /// Open in terminal (the selected folder, or the current one).
     OpenTerminal,
+    /// Pick a random file in the folder or Shelf and open it with the default handler.
+    OpenRandomFile,
+    /// Pick a random video/file and open it in VLC at a random timestamp.
+    OpenRandomFileAtRandomMoment,
     /// Compress the selection into one zip.
     Compress,
     /// Move the selection into a new folder.
@@ -365,6 +369,8 @@ pub(crate) const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::Undo => Icon::Undo,
         C::Redo => Icon::Redo,
         C::OpenTerminal => Icon::Terminal,
+        C::OpenRandomFile => Icon::KfVideos,
+        C::OpenRandomFileAtRandomMoment => Icon::Fullscreen,
         C::Compress | C::ExtractAll => Icon::Zip,
         C::Refresh => Icon::Refresh,
         C::ViewDetails => Icon::ViewList,

@@ -1396,6 +1396,14 @@ pub(super) static ROWS: &[Row] = &[
         &s.external_preview_switch
     ))),
     Row::new(
+        (P::Integration, G::Programs, 18),
+        "vlc-path",
+        "settings.vlc_path",
+        files::vlc_path,
+    )
+    .words(&["vlc", "fullscreen", "random"])
+    .holds(plain!(vlc_path, |s| Cow::Owned(s.vlc_path.clone()))),
+    Row::new(
         (P::Integration, G::Programs, 20),
         "external-copy",
         "settings.external_copy",

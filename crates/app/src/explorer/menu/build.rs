@@ -722,6 +722,19 @@ impl Explorer {
                     None,
                     C::OpenTerminal,
                 ),
+                item(
+                    lab("random_file", t!("menu.open_random_file")),
+                    None,
+                    C::OpenRandomFile,
+                ),
+                item(
+                    lab(
+                        "random_moment",
+                        t!("menu.open_random_file_at_random_moment"),
+                    ),
+                    None,
+                    C::OpenRandomFileAtRandomMoment,
+                ),
                 MenuEntry::Separator,
                 item(pin_label(pinned), None, C::TogglePin),
                 // The folder's own, as Alt+Enter with nothing selected; Windows' would open
@@ -1281,6 +1294,8 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
             // The rows only a place's menu has (`workspace/sidebar/menu.rs`).
             C::Side(_, key) => key,
             C::OpenTerminal => Some("terminal"),
+            C::OpenRandomFile => Some("random_file"),
+            C::OpenRandomFileAtRandomMoment => Some("random_moment"),
             C::ExtractToFolder | C::ExtractHere | C::ExtractAll => Some("extract"),
             C::Compress => Some("archive"),
             C::CopyToPeer | C::MoveToPeer => Some("panes"),
@@ -1396,6 +1411,8 @@ const fn local_only(command: &MenuCommand) -> bool {
     matches!(
         command,
         C::OpenTerminal
+            | C::OpenRandomFile
+            | C::OpenRandomFileAtRandomMoment
             | C::Compress
             | C::ExtractToFolder
             | C::ExtractHere

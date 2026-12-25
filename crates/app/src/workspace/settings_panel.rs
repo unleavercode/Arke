@@ -203,6 +203,8 @@ pub(crate) struct SettingsPanel {
     /// The external copy and preview programs' command lines (`external.rs`).
     copy_input: Entity<TextInput>,
     preview_input: Entity<TextInput>,
+    /// Optional VLC executable for the random-moment file action.
+    vlc_input: Entity<TextInput>,
     /// The message the external preview program is sent when the selection changes.
     switch_input: Entity<TextInput>,
     /// Comma-separated video thumbnail frame positions.
@@ -855,6 +857,18 @@ impl SettingsPanel {
                 this.on_command_input(input, event, |s| &mut s.external_preview_switch, window, cx);
             },
         ));
+        let vlc_input = cx.new(|cx| {
+            let mut input = TextInput::new(files::VLC_PLACEHOLDER.to_owned(), cx).key_stop();
+            input.set_text(settings.vlc_path.clone(), cx);
+            input
+        });
+        subscriptions.push(cx.subscribe_in(
+            &vlc_input,
+            window,
+            |this, input, event, window, cx| {
+                this.on_command_input(input, event, |s| &mut s.vlc_path, window, cx);
+            },
+        ));
         let video_thumbnail_percentages_input = cx.new(|cx| {
             let mut input = TextInput::new(
                 t!("settings.video_thumbnail_percentages_desc").into_owned(),
@@ -946,6 +960,7 @@ impl SettingsPanel {
             route_input,
             copy_input,
             preview_input,
+            vlc_input,
             switch_input,
             video_thumbnail_percentages_input,
             shortcuts,

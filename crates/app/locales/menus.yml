@@ -391,6 +391,38 @@ menu.open_terminal:
   it: Apri nel Terminale
   pl: Otwórz w terminalu
   uk: Відкрити в терміналі
+menu.open_random_file:
+  en: "Open random file"
+  zh-TW: "開啟隨機檔案"
+  zh-CN: "打开随机文件"
+  de: "Zufällige Datei öffnen"
+  es: "Abrir archivo aleatorio"
+  pt-BR: "Abrir arquivo aleatório"
+  ja: "ランダムなファイルを開く"
+  ru: "Открыть случайный файл"
+  fr: "Ouvrir un fichier aléatoire"
+  ko: "임의 파일 열기"
+  th: "เปิดไฟล์สุ่ม"
+  vi: "Mở tệp ngẫu nhiên"
+  it: "Apri file casuale"
+  pl: "Otwórz losowy plik"
+  uk: "Відкрити випадковий файл"
+menu.open_random_file_at_random_moment:
+  en: "Open random file at random moment"
+  zh-TW: "從隨機時間點開啟隨機檔案"
+  zh-CN: "从随机时间点打开随机文件"
+  de: "Zufällige Datei an zufälliger Stelle öffnen"
+  es: "Abrir archivo aleatorio en un momento aleatorio"
+  pt-BR: "Abrir arquivo aleatório em momento aleatório"
+  ja: "ランダムな位置でランダムなファイルを開く"
+  ru: "Открыть случайный файл в случайный момент"
+  fr: "Ouvrir un fichier aléatoire à un moment aléatoire"
+  ko: "임의 위치에서 임의 파일 열기"
+  th: "เปิดไฟล์สุ่ม ณ จุดสุ่ม"
+  vi: "Mở tệp ngẫu nhiên tại thời điểm ngẫu nhiên"
+  it: "Apri file casuale in un momento casuale"
+  pl: "Otwórz losowy plik w losowym miejscu"
+  uk: "Відкрити випадковий файл у випадковий момент"
 menu.fit_column:
   en: Size column to fit
   zh-TW: 調整此欄寬度以符合內容

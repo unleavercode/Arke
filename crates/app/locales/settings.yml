@@ -5401,6 +5401,38 @@ settings.verify_copies_desc:
   it: Rilegge ogni copia e la confronta con l’originale. Richiede più tempo.
   pl: Odczytuje każdą kopię i porównuje ją z oryginałem. Trwa dłużej.
   uk: Зчитує кожну копію й порівнює з оригіналом. Триває довше.
+settings.vlc_path:
+  en: VLC executable
+  zh-TW: VLC 可執行檔
+  zh-CN: VLC 可执行文件
+  de: VLC-Programmdatei
+  es: Ejecutable de VLC
+  pt-BR: Executável do VLC
+  ja: VLC 実行ファイル
+  ru: Исполняемый файл VLC
+  fr: Exécutable VLC
+  ko: VLC 실행 파일
+  th: ไฟล์ปฏิบัติการ VLC
+  vi: Tệp thực thi VLC
+  it: Eseguibile VLC
+  pl: Plik wykonywalny VLC
+  uk: Виконуваний файл VLC
+settings.vlc_path_desc:
+  en: Optional VLC path; empty uses VLC on PATH or the standard Windows installation locations
+  zh-TW: 可選 VLC 路徑；留空時會尋找 PATH 或 Windows 標準安裝位置
+  zh-CN: 可选 VLC 路径；留空时会查找 PATH 或 Windows 标准安装位置
+  de: Optionaler VLC-Pfad; leer sucht in PATH oder den Standardinstallationen unter Windows
+  es: Ruta opcional de VLC; si está vacía, busca en PATH o en las ubicaciones estándar de Windows
+  pt-BR: Caminho opcional do VLC; vazio procura no PATH ou nas instalações padrão do Windows
+  ja: VLC の任意パス。空の場合は PATH または Windows の標準インストール場所を使用します
+  ru: Необязательный путь к VLC; если пусто, ищет в PATH или стандартных папках Windows
+  fr: Chemin VLC facultatif; vide recherche dans PATH ou les emplacements d'installation Windows standard
+  ko: 선택적 VLC 경로입니다. 비워두면 PATH 또는 Windows 표준 설치 위치를 찾습니다.
+  th: พาธ VLC ไม่บังคับ เว้นว่างจะค้นหาใน PATH หรือตำแหน่งติดตั้งมาตรฐานของ Windows
+  vi: Đường dẫn VLC tùy chọn; để trống sẽ tìm trong PATH hoặc các vị trí cài đặt Windows tiêu chuẩn
+  it: Percorso VLC opzionale; vuoto cerca nel PATH o nelle posizioni standard di Windows
+  pl: Opcjonalna ścieżka VLC; puste oznacza wyszukiwanie w PATH lub standardowych lokalizacjach Windows
+  uk: Необов'язковий шлях до VLC; порожнє значення шукає в PATH або стандартних місцях Windows
 settings.external_copy:
   en: External copy program
   zh-TW: 外部複製程式

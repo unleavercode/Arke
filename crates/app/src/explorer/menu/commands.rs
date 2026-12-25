@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use arke_core::archive_path::in_archive;
 use arke_core::path::{shown, shown_text};
@@ -19,6 +20,25 @@ use crate::explorer::preview::PreviewPane;
 use crate::explorer::{AppEvent, Explorer, ExplorerEvent, Refresh, ViewDetails, spawn_thread};
 use crate::settings::SettingsStore;
 use crate::shell::SHARE_VERB;
+
+fn resolve_vlc_paths(vlc_path: &str) -> Vec<PathBuf> {
+    let trimmed = vlc_path.trim();
+    if !trimmed.is_empty() {
+        return vec![PathBuf::from(trimmed)];
+    }
+    #[cfg(windows)]
+    {
+        vec![
+            PathBuf::from("vlc.exe"),
+            PathBuf::from(r"C:\Program Files\VideoLAN\VLC\vlc.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe"),
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        vec![PathBuf::from("vlc")]
+    }
+}
 
 impl Explorer {
     #[expect(
@@ -225,6 +245,8 @@ impl Explorer {
                 });
             }
             C::OpenTerminal => self.open_terminal(&targets),
+            C::OpenRandomFile => self.open_random_file(false, cx),
+            C::OpenRandomFileAtRandomMoment => self.open_random_file(true, cx),
             C::Compress => self.start_compress(&targets, cx),
             C::MoveToNewFolder => self.move_into_new_folder(cx),
             C::CopyToPeer | C::MoveToPeer => self.transfer_to_peer(command == C::MoveToPeer, cx),
@@ -536,6 +558,104 @@ impl Explorer {
             let _ = tx.send(event);
         });
         cx.notify();
+    }
+
+    /// Picks a random non-directory item from the active folder or Shelf. Video files win when
+    /// they are present, and the picked row is selected and brought into view.
+    fn open_random_file(&mut self, at_random_moment: bool, cx: &mut Context<Self>) {
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        let files: Vec<(usize, arke_core::Entry)> = model
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !entry.is_dir_like())
+            .map(|(ix, entry)| (ix, entry.clone()))
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let videos: Vec<(usize, arke_core::Entry)> = files
+            .iter()
+            .filter(|(_, entry)| {
+                arke_core::filetype::kind_for_extension(entry.extension())
+                    == arke_core::filetype::FileKind::Video
+            })
+            .cloned()
+            .collect();
+        let pool = if videos.is_empty() { &files } else { &videos };
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        let seed = nanos ^ ((std::process::id() as u64) << 32);
+        let ix = (seed % pool.len() as u64) as usize;
+        let (view_ix, entry) = pool[ix].clone();
+        let path = entry.path_in(&model.path);
+
+        self.move_cursor_to(view_ix, cx);
+
+        if at_random_moment {
+            self.open_in_vlc_at_random_moment(path, entry, cx);
+        } else {
+            self.open_file(path, cx);
+        }
+    }
+
+    fn open_in_vlc_at_random_moment(
+        &self,
+        path: PathBuf,
+        entry: arke_core::Entry,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = SettingsStore::global(cx).read(cx).settings.clone();
+        let percentages = crate::settings::parse_video_thumbnail_percentages(
+            &settings.video_thumbnail_percentages,
+        );
+        let duration = crate::media::video_duration(&path, &entry, &percentages).unwrap_or(0.0);
+        let timestamp = if duration > 0.0 {
+            let low = (duration * 0.05).floor().max(0.0) as u64;
+            let high = (duration * 0.85).floor().max(low as f64) as u64;
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+            if high == low {
+                low
+            } else {
+                low + nanos % (high - low + 1)
+            }
+        } else {
+            0
+        };
+
+        let vlcs = resolve_vlc_paths(&settings.vlc_path);
+        let path_for_fallback = path.clone();
+        let shell = Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        let sort = self.sort;
+        spawn_thread("vlc-random-moment", move || {
+            for vlc in vlcs {
+                let mut command = std::process::Command::new(vlc);
+                command
+                    .arg("--fullscreen")
+                    .arg(format!("--start-time={timestamp}"));
+                command.arg(&path);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt as _;
+                    command.creation_flags(0x0800_0000);
+                }
+                if command.spawn().is_ok() {
+                    return;
+                }
+            }
+            if let Err(error) = shell.open(&path_for_fallback, sort) {
+                let _ = tx.send(AppEvent::OpenFailed {
+                    path: path_for_fallback,
+                    error,
+                });
+            }
+        });
     }
 
     /// Opens a terminal in the selected folder, or the current one if nothing is selected.

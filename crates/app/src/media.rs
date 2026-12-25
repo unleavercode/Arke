@@ -153,6 +153,45 @@ pub(crate) fn cache_video_dimensions(path: &Path, entry: &Entry, dimensions: (u3
     let _ = thumb_cache().load_record(&key, || Some(record));
 }
 
+/// Cached video duration, or an `ffprobe` read with the Windows no-window process flag.
+pub(crate) fn video_duration(path: &Path, entry: &Entry, percentages: &[f64]) -> Option<f64> {
+    let key = MediaKey::at(path.to_path_buf(), entry, Some(VIDEO_FRAME_PX))
+        .filter(MediaKey::is_video_clip)
+        .map(|key| {
+            key.with_video_thumbnail_percentages(percentages)
+                .thumb_key()
+        })?;
+    let bytes = thumb_cache().load_record(&key, || {
+        let mut command = std::process::Command::new("ffprobe");
+        command.args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ]);
+        command.arg(path);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            command.creation_flags(0x0800_0000);
+        }
+        let output = command.output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let duration = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<f64>()
+            .ok()?;
+        (duration.is_finite() && duration > 0.0)
+            .then(|| encode_video_frame_record(&[], (None, Some(duration))))
+            .flatten()
+    })?;
+    decode_video_frame_record(&bytes).and_then(|(_, (_, duration))| duration)
+}
+
 /// Video dimensions from the persistent thumbnail metadata cache, or from `ffprobe` on this
 /// background caller's thread. The cache key changes with the file's modified time or size.
 /// Reads cached video dimensions, then probes with `ffprobe` on this background caller's thread.
@@ -373,7 +412,7 @@ fn decode_video_frame_record(bytes: &[u8]) -> Option<(Vec<Thumbnail>, VideoMetad
     };
     let (encoded_count, mut rest) = bytes.split_first_chunk::<4>()?;
     let count = usize::try_from(u32::from_le_bytes(*encoded_count)).ok()?;
-    if count == 0 || count > 5 {
+    if count > 5 {
         return None;
     }
     let mut frames = Vec::with_capacity(count);
