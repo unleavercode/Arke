@@ -649,7 +649,7 @@ impl Explorer {
                     return;
                 }
             }
-            if let Err(error) = shell.open(&path_for_fallback, sort) {
+            if let Err(error) = shell.open(&path_for_fallback, Some(sort)) {
                 let _ = tx.send(AppEvent::OpenFailed {
                     path: path_for_fallback,
                     error,
