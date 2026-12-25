@@ -122,6 +122,8 @@ pub type RootListing = Arc<Vec<Entry>>;
 /// Reads a video's dimensions, first from the persistent metadata cache and then, on a cache
 /// miss, from a background probe.
 pub type VideoDimensions = Arc<dyn Fn(&Path, &Entry) -> Option<(u32, u32)> + Send + Sync>;
+/// Reads a video's duration, from the persistent metadata cache or a background ffprobe.
+pub type VideoDuration = Arc<dyn Fn(&Path, &Entry) -> Option<f64> + Send + Sync>;
 
 enum Cmd {
     Start {
@@ -187,6 +189,7 @@ struct Unstarted {
     sink: SearchSink,
     index: Option<TreeSource>,
     video_dimensions: Option<VideoDimensions>,
+    video_duration: Option<VideoDuration>,
     rx: flume::Receiver<Cmd>,
 }
 
@@ -209,6 +212,17 @@ impl SearchService {
         index: Option<TreeSource>,
         video_dimensions: Option<VideoDimensions>,
     ) -> Self {
+        Self::with_index_and_video_metadata(fs, sink, index, video_dimensions, None)
+    }
+
+    /// Resolves dimensions and durations for native resolution/duration filters.
+    pub fn with_index_and_video_metadata(
+        fs: Arc<dyn Fs>,
+        sink: SearchSink,
+        index: Option<TreeSource>,
+        video_dimensions: Option<VideoDimensions>,
+        video_duration: Option<VideoDuration>,
+    ) -> Self {
         let (cmd, rx) = flume::unbounded();
         Self {
             cmd,
@@ -218,6 +232,7 @@ impl SearchService {
                 sink,
                 index,
                 video_dimensions,
+                video_duration,
                 rx,
             })),
             footprint: Arc::default(),
@@ -236,6 +251,7 @@ impl SearchService {
             sink,
             index,
             video_dimensions,
+            video_duration,
             rx,
         }) = self.unstarted.lock().take()
         else {
@@ -250,6 +266,7 @@ impl SearchService {
                     &fs,
                     index,
                     video_dimensions,
+                    video_duration,
                     footprint,
                     &sink,
                     &rx,
@@ -388,6 +405,7 @@ struct Coordinator {
     fs: Arc<dyn Fs>,
     index: Option<TreeSource>,
     video_dimensions: Option<VideoDimensions>,
+    video_duration: Option<VideoDuration>,
     notify: Notify,
     wake_pending: Arc<AtomicBool>,
     /// Made by the first search after one ended, dropped (threads and all) when it ends.
@@ -408,6 +426,7 @@ fn coordinator(
     fs: &Arc<dyn Fs>,
     index: Option<TreeSource>,
     video_dimensions: Option<VideoDimensions>,
+    video_duration: Option<VideoDuration>,
     footprint: Arc<Footprint>,
     sink: &SearchSink,
     rx: &flume::Receiver<Cmd>,
@@ -431,6 +450,7 @@ fn coordinator(
         fs: Arc::clone(fs),
         index,
         video_dimensions,
+        video_duration,
         notify,
         wake_pending,
         nucleo: None,
@@ -553,6 +573,7 @@ impl Coordinator {
                 query: query.clone(),
                 index: self.index.clone(),
                 video_dimensions: self.video_dimensions.clone(),
+                video_duration: self.video_duration.clone(),
                 root_items: parking_lot::Mutex::new(root_items),
             },
             Sink {
@@ -742,6 +763,7 @@ struct WalkSpec {
     /// Takes the place of the walk where it covers the root.
     index: Option<TreeSource>,
     video_dimensions: Option<VideoDimensions>,
+    video_duration: Option<VideoDuration>,
     /// The root's own items as its pane lists them, taken (and so let go) by [`gather`] as soon
     /// as it has handed them over: the pane's list stays free to change in place meanwhile.
     root_items: parking_lot::Mutex<Option<RootListing>>,
@@ -1019,12 +1041,6 @@ fn came_accepted(spec: &WalkSpec, came: Came<'_>) -> bool {
     if !entry_accepted(&spec.query, &entry) {
         return false;
     }
-    let Some(tier) = spec.query.resolution else {
-        return true;
-    };
-    let Some(resolve) = &spec.video_dimensions else {
-        return false;
-    };
     let rel = match came {
         Came::Listed { prefix, entry } => {
             let mut path = PathBuf::from(prefix);
@@ -1034,9 +1050,29 @@ fn came_accepted(spec: &WalkSpec, came: Came<'_>) -> bool {
         Came::Indexed(item) => rel_path(item.rel),
     };
     let path = spec.root.join(rel);
-    resolve(&path, &entry)
-        .map(|(width, height)| tier.accepts(width.min(height)))
-        .unwrap_or(false)
+    if let Some(tier) = spec.query.resolution {
+        let Some(resolve) = &spec.video_dimensions else {
+            return false;
+        };
+        let Some((width, height)) = resolve(&path, &entry) else {
+            return false;
+        };
+        if !tier.accepts(width.min(height)) {
+            return false;
+        }
+    }
+    if let Some(filter) = spec.query.duration {
+        let Some(resolve) = &spec.video_duration else {
+            return false;
+        };
+        let Some(seconds) = resolve(&path, &entry) else {
+            return false;
+        };
+        if !filter.accepts(seconds) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Takes each item a search comes across (that passes its filters); breaks when it can keep no
@@ -1132,7 +1168,7 @@ fn hand_root_items(
         progress.scanned.fetch_add(1, Ordering::Relaxed);
         let accepted = !filtered || entry_accepted(&spec.query, entry);
         let accepted = accepted
-            && (spec.query.resolution.is_none()
+            && (spec.query.resolution.is_none() && spec.query.duration.is_none()
                 || came_accepted(spec, Came::Listed { prefix: "", entry }));
         if accepted && found(Came::Listed { prefix: "", entry }).is_break() {
             progress.truncated.store(true, Ordering::Relaxed);
@@ -1270,7 +1306,7 @@ fn walk_items(
             progress.scanned.fetch_add(1, Ordering::Relaxed);
             let accepted = !filtered || entry_accepted(&spec.query, &entry);
             let accepted = accepted
-                && (spec.query.resolution.is_none()
+                && (spec.query.resolution.is_none() && spec.query.duration.is_none()
                     || came_accepted(
                         spec,
                         Came::Listed {
@@ -2227,6 +2263,7 @@ mod tests {
             query: Query::parse("x", Clock::default()),
             index: None,
             video_dimensions: None,
+            video_duration: None,
             root_items: parking_lot::Mutex::new(None),
         };
         let cancel = Arc::new(AtomicBool::new(false));

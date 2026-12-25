@@ -35,6 +35,40 @@ fn token_width(label: &str, window: &Window) -> Pixels {
 }
 
 impl Explorer {
+    /// Creates a parallel smart shelf from the active search and current folder.
+    pub(super) fn create_smart_shelf(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.current_path().map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        let query = self.box_query(cx).trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+
+        let mut labels = Vec::new();
+        for term in iq::take_conditions(&query, false).0 {
+            let label = super::filters::condition_label(&term);
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        let name = if labels.is_empty() {
+            root.file_name()
+                .unwrap_or(root.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            labels.join(" · ")
+        };
+        let rule = crate::shelf::SmartShelfRule {
+            roots: vec![root],
+            query,
+        };
+        let id = crate::shelf::ShelfStore::global(cx)
+            .update(cx, |store, cx| store.create_smart(name, rule, cx));
+        self.refresh_smart_shelf(&id, cx);
+        cx.notify();
+    }
     /// Loads a saved search after its root folder has been opened.
     pub(crate) fn activate_saved_search(
         &mut self,

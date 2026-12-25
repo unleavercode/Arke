@@ -168,13 +168,46 @@ impl ResolutionFilter {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    /// Parses a resolution value.
+    pub fn parse(value: &str) -> Option<Self> {
         Some(match value.to_ascii_lowercase().as_str() {
             "4k" => Self::FourK,
             "1080p" => Self::P1080,
             "720p" => Self::P720,
             "540p" => Self::P540,
             "lq" => Self::LowQuality,
+            _ => return None,
+        })
+    }
+}
+
+/// Video duration requested by `len:` / `duration:`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DurationFilter {
+    /// Duration shorter than 10 minutes.
+    Less10,
+    /// Duration shorter than 60 minutes.
+    Less60,
+    /// Duration longer than 60 minutes.
+    Over60,
+}
+
+impl DurationFilter {
+    /// Whether a duration in seconds satisfies this filter.
+    pub const fn accepts(self, seconds: f64) -> bool {
+        match self {
+            Self::Less10 => seconds < 600.0,
+            Self::Less60 => seconds < 3600.0,
+            Self::Over60 => seconds > 3600.0,
+        }
+    }
+
+    /// Parses a duration value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value.to_ascii_lowercase().as_str() {
+            "<10m" => Self::Less10,
+            "<60m" => Self::Less60,
+            ">60m" => Self::Over60,
             _ => return None,
         })
     }
@@ -197,6 +230,8 @@ pub struct Query {
     pub types: Vec<TypeFilter>,
     /// Video short-side resolution restriction.
     pub resolution: Option<ResolutionFilter>,
+    /// Video duration restriction.
+    pub duration: Option<DurationFilter>,
     /// Text to find inside files (`content:`); may be empty while still being typed.
     pub content: Option<String>,
     /// Explorer-style name patterns (`*.*`, `a*b`, `x?`), compiled once by [`Self::parse`]; a
@@ -351,6 +386,7 @@ impl Query {
             || self.kind.is_some()
             || !self.types.is_empty()
             || self.resolution.is_some()
+            || self.duration.is_some()
             || !self.globs.is_empty()
     }
 
@@ -372,6 +408,7 @@ impl Query {
             && self.kind == other.kind
             && self.types == other.types
             && self.resolution == other.resolution
+            && self.duration == other.duration
             && self.globs == other.globs
             && self.content_needle() == other.content_needle()
     }
@@ -487,6 +524,16 @@ impl Query {
                 }
                 None => false,
             },
+            "len" | "duration" => match DurationFilter::parse(value) {
+                Some(duration) => {
+                    self.duration = Some(duration);
+                    if !self.types.contains(&TypeFilter::Video) {
+                        self.types.push(TypeFilter::Video);
+                    }
+                    true
+                }
+                None => false,
+            },
             "content" => {
                 self.content = Some(value.replace('"', ""));
                 true
@@ -530,6 +577,10 @@ pub enum Facet {
     Size,
     /// `dm:`.
     Date,
+    /// `res:` / `resolution:`.
+    Resolution,
+    /// `len:` / `duration:`.
+    Duration,
     /// `content:`.
     Content,
 }
@@ -545,6 +596,10 @@ fn facet_of(token: &str) -> Option<Facet> {
         Facet::Size
     } else if q.modified.is_some() {
         Facet::Date
+    } else if q.resolution.is_some() {
+        Facet::Resolution
+    } else if q.duration.is_some() {
+        Facet::Duration
     } else if q.content.is_some() {
         Facet::Content
     } else {
@@ -555,6 +610,11 @@ fn facet_of(token: &str) -> Option<Facet> {
 fn is_resolution_condition(token: &str) -> bool {
     let mut query = Query::default();
     query.apply_filter(token, Clock::default()) && query.resolution.is_some()
+}
+
+fn is_duration_condition(token: &str) -> bool {
+    let mut query = Query::default();
+    query.apply_filter(token, Clock::default()) && query.duration.is_some()
 }
 
 /// Size chip presets.
@@ -581,6 +641,78 @@ impl SizePreset {
             Self::Over100Mb => "size:>100mb",
             Self::Over1Gb => "size:>1gb",
             Self::Empty => "size:empty",
+        }
+    }
+}
+
+/// Resolution dropdown presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolutionPreset {
+    /// 4K resolution preset.
+    FourK,
+    /// 1080p resolution preset.
+    P1080,
+    /// 720p resolution preset.
+    P720,
+    /// 540p resolution preset.
+    P540,
+}
+
+impl ResolutionPreset {
+    /// Every resolution preset.
+    pub const ALL: [Self; 4] = [Self::FourK, Self::P1080, Self::P720, Self::P540];
+
+    /// The search term written by this preset.
+    pub const fn term(self) -> &'static str {
+        match self {
+            Self::FourK => "res:4k",
+            Self::P1080 => "res:1080p",
+            Self::P720 => "res:720p",
+            Self::P540 => "res:540p",
+        }
+    }
+
+    /// The parsed resolution filter.
+    pub const fn filter(self) -> ResolutionFilter {
+        match self {
+            Self::FourK => ResolutionFilter::FourK,
+            Self::P1080 => ResolutionFilter::P1080,
+            Self::P720 => ResolutionFilter::P720,
+            Self::P540 => ResolutionFilter::P540,
+        }
+    }
+}
+
+/// Duration dropdown presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DurationPreset {
+    /// Shorter than 10 minutes.
+    Less10,
+    /// Shorter than 60 minutes.
+    Less60,
+    /// Longer than 60 minutes.
+    Over60,
+}
+
+impl DurationPreset {
+    /// Every duration preset.
+    pub const ALL: [Self; 3] = [Self::Less10, Self::Less60, Self::Over60];
+
+    /// The search term written by this preset.
+    pub const fn term(self) -> &'static str {
+        match self {
+            Self::Less10 => "len:<10m",
+            Self::Less60 => "len:<60m",
+            Self::Over60 => "len:>60m",
+        }
+    }
+
+    /// The parsed duration filter.
+    pub const fn filter(self) -> DurationFilter {
+        match self {
+            Self::Less10 => DurationFilter::Less10,
+            Self::Less60 => DurationFilter::Less60,
+            Self::Over60 => DurationFilter::Over60,
         }
     }
 }
@@ -645,7 +777,7 @@ fn state_of<T: Copy>(terms: &[&str], found: Option<T>) -> FacetState<T> {
 pub fn type_state(input: &str) -> FacetState<TypeFilter> {
     let terms: Vec<_> = facet_terms(input, Facet::Type)
         .into_iter()
-        .filter(|term| !is_resolution_condition(term))
+        .filter(|term| !is_resolution_condition(term) && !is_duration_condition(term))
         .collect();
     let found = match terms.as_slice() {
         [term] => {
@@ -692,6 +824,36 @@ pub fn date_state(input: &str, clock: Clock) -> FacetState<DatePreset> {
     state_of(&terms, found)
 }
 
+/// Resolution chip state.
+pub fn resolution_state(input: &str) -> FacetState<ResolutionPreset> {
+    let terms = facet_terms(input, Facet::Resolution);
+    let found = match terms.as_slice() {
+        [term] => {
+            let filter = Query::parse(term, Clock::default()).resolution;
+            ResolutionPreset::ALL
+                .into_iter()
+                .find(|preset| filter == Some(preset.filter()))
+        }
+        _ => None,
+    };
+    state_of(&terms, found)
+}
+
+/// Duration chip state.
+pub fn duration_state(input: &str) -> FacetState<DurationPreset> {
+    let terms = facet_terms(input, Facet::Duration);
+    let found = match terms.as_slice() {
+        [term] => {
+            let filter = Query::parse(term, Clock::default()).duration;
+            DurationPreset::ALL
+                .into_iter()
+                .find(|preset| filter == Some(preset.filter()))
+        }
+        _ => None,
+    };
+    state_of(&terms, found)
+}
+
 /// Replaces every term of `facet` with `term` (or just removes them with `None`). Other text
 /// keeps its order; the new term goes where the first old one was, or at the end.
 pub fn set_facet(input: &str, facet: Facet, term: Option<&str>) -> String {
@@ -699,7 +861,8 @@ pub fn set_facet(input: &str, facet: Facet, term: Option<&str>) -> String {
     let mut placed = false;
     for (_, token) in tokens(input) {
         if facet_of(token) == Some(facet)
-            && !(facet == Facet::Type && is_resolution_condition(token))
+            && !(facet == Facet::Type
+                && (is_resolution_condition(token) || is_duration_condition(token)))
         {
             if !placed && let Some(term) = term {
                 out.push(term);
@@ -765,7 +928,7 @@ pub fn take_conditions(input: &str, finished_only: bool) -> (Vec<String>, String
         let typing = finished_only && open_end && i + 1 == found.len();
         let condition = matches!(
             facet_of(token),
-            Some(Facet::Type | Facet::Size | Facet::Date)
+            Some(Facet::Type | Facet::Size | Facet::Date | Facet::Resolution | Facet::Duration)
         );
         if !condition || typing {
             continue;
@@ -1123,6 +1286,23 @@ mod tests {
             take_conditions("*.* foo", false),
             (vec![], "*.* foo".into())
         );
+    }
+
+    #[test]
+    fn video_duration_filters_parse_and_match_seconds() {
+        let cases = [
+            ("len:<10m", DurationFilter::Less10),
+            ("duration:<60m", DurationFilter::Less60),
+            ("len:>60m", DurationFilter::Over60),
+        ];
+        for (text, expected) in cases {
+            let query = Query::parse(text, tw());
+            assert_eq!(query.duration, Some(expected), "{text}");
+            assert!(query.types.contains(&TypeFilter::Video), "{text}");
+        }
+        assert!(DurationFilter::Less10.accepts(599.0));
+        assert!(!DurationFilter::Less10.accepts(600.0));
+        assert!(DurationFilter::Over60.accepts(3601.0));
     }
 
     #[test]

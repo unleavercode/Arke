@@ -1745,6 +1745,8 @@ mod tests {
                 Filter(Facet::Type),
                 Filter(Facet::Size),
                 Filter(Facet::Date),
+                Filter(Facet::Resolution),
+                Filter(Facet::Duration),
                 ClearFilters,
             ],
             vec![Contents],

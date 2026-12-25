@@ -76,12 +76,6 @@ impl Explorer {
         } else {
             self.render_tokens(counted, cx)
         };
-        let local_search = !in_path && self.search.mode && !self.search.global;
-        let show_search_actions = local_search && !collapsed;
-        let four_k =
-            arke_core::index_query::Query::parse(&self.query, crate::platform::sys::clock())
-                .resolution
-                == Some(arke_core::index_query::ResolutionFilter::FourK);
         // In the path box the scope chip leads, always shown, and opens the search panel.
         let lead_chip = if in_path {
             self.render_scope_chip(focused, true, cx)
@@ -151,52 +145,6 @@ impl Explorer {
                 )
             })
             .children(tokens)
-            .when(show_search_actions, |d| {
-                d.child(
-                    div()
-                        .id("search-4k-toggle")
-                        .debug_selector(|| "search-4k-toggle".to_owned())
-                        .h(theme::s_20())
-                        .px(theme::s_6())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .rounded(theme::r_4())
-                        .text_size(theme::fs_12())
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .cursor_pointer()
-                        .when(four_k, |d| {
-                            d.bg(theme::signal_wash())
-                                .text_color(theme::signal())
-                        })
-                        .when(!four_k, |d| {
-                            d.bg(theme::wash_strong())
-                                .text_color(theme::text_muted())
-                                .hover(|s| s.bg(theme::wash()))
-                        })
-                        .child("4K")
-                        .tooltip_below(t!("filter.quick_4k"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_4k(window, cx);
-                        })),
-                )
-            })
-            .when(show_search_actions && !self.query.trim().is_empty(), |d| {
-                d.child(
-                    crate::components::IconButton::new(
-                        "search-pin-favorite",
-                        Icon::Pin,
-                        t!("filter.pin_search"),
-                    )
-                    .size(crate::components::IconButtonSize::Small)
-                    .into_div()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.pin_current_search(cx);
-                    })),
-                )
-            })
             // Clip overflowing text so it doesn't draw under the scope chip.
             .when(!collapsed, |d| {
                 d.child(

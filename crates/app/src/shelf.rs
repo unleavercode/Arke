@@ -552,6 +552,23 @@ impl ShelfStore {
         id
     }
 
+    pub(crate) fn create_smart(
+        &mut self,
+        name: String,
+        rule: SmartShelfRule,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let id = new_shelf_id();
+        let mut shelf = Shelf::named(id.clone(), name);
+        shelf.smart_rule = Some(rule);
+        self.shelves.push(shelf);
+        self.selected = id.clone();
+        self.edited = true;
+        self.schedule_save(cx);
+        cx.notify();
+        id
+    }
+
     pub(crate) fn rename(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
         if let Some(shelf) = self.shelves.iter_mut().find(|shelf| shelf.id == id)
             && !name.trim().is_empty()

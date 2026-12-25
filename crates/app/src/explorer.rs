@@ -1795,22 +1795,28 @@ impl Explorer {
             })
         };
         let video_dimensions = dimensions_for(Arc::clone(&frame_percentages));
-        let search = SearchService::with_index_and_video_dimensions(
+        let duration_for = |percentages: Arc<Vec<f64>>| -> arke_core::search::VideoDuration {
+            Arc::new(move |path, entry| crate::media::video_duration(path, entry, &percentages))
+        };
+        let video_duration = duration_for(Arc::clone(&frame_percentages));
+        let search = SearchService::with_index_and_video_metadata(
             Arc::clone(&services.fs),
             Arc::new(move |results| {
                 let _ = search_tx.send(AppEvent::Search(results));
             }),
             Some(Arc::new(crate::global_search::indexed_tree)),
             Some(video_dimensions),
+            Some(video_duration),
         );
         let shelf_search_tx = events_tx.clone();
-        let shelf_search = SearchService::with_index_and_video_dimensions(
+        let shelf_search = SearchService::with_index_and_video_metadata(
             Arc::clone(&services.fs),
             Arc::new(move |results| {
                 let _ = shelf_search_tx.send(AppEvent::ShelfSearch(results));
             }),
             Some(Arc::new(crate::global_search::indexed_tree)),
-            Some(dimensions_for(frame_percentages)),
+            Some(dimensions_for(Arc::clone(&frame_percentages))),
+            Some(duration_for(frame_percentages)),
         );
         // Background results are handled in order on this foreground task; awaiting doesn't block
         // the UI thread.

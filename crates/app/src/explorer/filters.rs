@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 use arke_core::content::{ContentMatcher, worth_reading};
 use arke_core::filter::{NameHits, filter_by_query};
 use arke_core::index_query::{
-    self as iq, DatePreset, Facet, FacetState, Query, SizePreset, TypeFilter,
+    self as iq, DatePreset, DurationPreset, Facet, FacetState, Query, ResolutionPreset, SizePreset,
+    TypeFilter,
 };
 use arke_core::site::{Site, site_of};
 use arke_core::{Entry, Gen, SortSpec};
@@ -56,7 +57,13 @@ fn no_contents(dir: &Path) -> Option<Cow<'static, str>> {
 }
 
 /// The dropdown filters, in panel order.
-pub(crate) const FACETS: [Facet; 3] = [Facet::Type, Facet::Size, Facet::Date];
+pub(crate) const FACETS: [Facet; 5] = [
+    Facet::Type,
+    Facet::Size,
+    Facet::Date,
+    Facet::Resolution,
+    Facet::Duration,
+];
 
 /// Inputs a filter result depends on: directory, content version, sort, query, and whether the
 /// names similar to it are listed too. Any change means recompute.
@@ -177,7 +184,7 @@ struct Reading {
 #[derive(Default)]
 pub(crate) struct PanelGeometry {
     panel: Option<Bounds<Pixels>>,
-    buttons: [Option<Bounds<Pixels>>; 3],
+    buttons: [Option<Bounds<Pixels>>; 5],
 }
 
 /// Which bounds a [`measure`] element records.
@@ -255,12 +262,31 @@ fn date_label(p: DatePreset) -> Cow<'static, str> {
     }
 }
 
+fn resolution_label(p: ResolutionPreset) -> Cow<'static, str> {
+    match p {
+        ResolutionPreset::FourK => Cow::Borrowed("4K"),
+        ResolutionPreset::P1080 => Cow::Borrowed("1080p"),
+        ResolutionPreset::P720 => Cow::Borrowed("720p"),
+        ResolutionPreset::P540 => Cow::Borrowed("540p"),
+    }
+}
+
+fn duration_label(p: DurationPreset) -> Cow<'static, str> {
+    match p {
+        DurationPreset::Less10 => Cow::Borrowed("< 10 min"),
+        DurationPreset::Less60 => Cow::Borrowed("< 60 min"),
+        DurationPreset::Over60 => Cow::Borrowed("> 60 min"),
+    }
+}
+
 pub(crate) fn facet_name(facet: Facet) -> Cow<'static, str> {
     match facet {
         Facet::Type => t!("filter.type"),
         Facet::Size => t!("filter.size"),
         Facet::Date => t!("filter.date"),
         Facet::Content => t!("filter.contents"),
+        Facet::Resolution => Cow::Borrowed("Resolution"),
+        Facet::Duration => Cow::Borrowed("Duration"),
     }
 }
 
@@ -270,6 +296,8 @@ fn any_label(facet: Facet) -> Cow<'static, str> {
         Facet::Size => t!("filter.any_size"),
         Facet::Date => t!("filter.any_date"),
         Facet::Type | Facet::Content => t!("filter.any_type"),
+        Facet::Resolution => Cow::Borrowed("Any resolution"),
+        Facet::Duration => Cow::Borrowed("Any duration"),
     }
 }
 
@@ -279,6 +307,8 @@ const fn facet_id(facet: Facet) -> &'static str {
         Facet::Size => "filter-size",
         Facet::Date => "filter-date",
         Facet::Content => "filter-contents",
+        Facet::Resolution => "filter-resolution",
+        Facet::Duration => "filter-duration",
     }
 }
 
@@ -287,6 +317,8 @@ const fn facet_slot(facet: Facet) -> usize {
         Facet::Type | Facet::Content => 0,
         Facet::Size => 1,
         Facet::Date => 2,
+        Facet::Resolution => 3,
+        Facet::Duration => 4,
     }
 }
 
@@ -312,6 +344,13 @@ pub(super) fn condition_label(term: &str) -> String {
             iq::ResolutionFilter::P720 => "720p".to_owned(),
             iq::ResolutionFilter::P540 => "540p".to_owned(),
             iq::ResolutionFilter::LowQuality => "LQ".to_owned(),
+        };
+    }
+    if let Some(duration) = Query::parse(term, crate::platform::sys::clock()).duration {
+        return match duration {
+            iq::DurationFilter::Less10 => "< 10 min".to_owned(),
+            iq::DurationFilter::Less60 => "< 60 min".to_owned(),
+            iq::DurationFilter::Over60 => "> 60 min".to_owned(),
         };
     }
     state_label(&iq::type_state(term), type_label)
@@ -464,6 +503,8 @@ impl Explorer {
                 &iq::date_state(text, crate::platform::sys::clock()),
                 date_label,
             ),
+            Facet::Resolution => state_label(&iq::resolution_state(text), resolution_label),
+            Facet::Duration => state_label(&iq::duration_state(text), duration_label),
             Facet::Content => iq::has_content_term(text).then(|| facet_name(facet).into_owned()),
         }
     }
@@ -497,6 +538,20 @@ impl Explorer {
                 &DatePreset::ALL,
                 date_label,
                 DatePreset::term,
+            ),
+            Facet::Resolution => choices(
+                facet,
+                &iq::resolution_state(text),
+                &ResolutionPreset::ALL,
+                resolution_label,
+                ResolutionPreset::term,
+            ),
+            Facet::Duration => choices(
+                facet,
+                &iq::duration_state(text),
+                &DurationPreset::ALL,
+                duration_label,
+                DurationPreset::term,
             ),
             Facet::Content => Vec::new(),
         }
@@ -570,6 +625,27 @@ impl Explorer {
             let at = cursor == Some(PanelItem::Filter(facet));
             self.filter_button(facet, at, cx)
         });
+        let smart = div()
+            .id("new-smart-shelf")
+            .h(theme::h_ctl_md())
+            .pl(theme::s_12())
+            .pr(theme::s_8())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme::s_6())
+            .rounded(theme::r_8())
+            .border_1()
+            .border_color(theme::line_strong())
+            .cursor_pointer()
+            .text_size(theme::fs_12())
+            .text_color(theme::text())
+            .bg(theme::wash())
+            .hover(|s| s.bg(theme::wash_strong()))
+            .child("+ New smart shelf")
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.create_smart_shelf(cx);
+            }));
         div()
             .flex()
             .flex_col()
@@ -580,9 +656,12 @@ impl Explorer {
                     .id("filter-group")
                     .a11y(gpui::Role::Group, t!("filter.section"))
                     .flex()
-                    .flex_wrap()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
                     .gap(theme::s_8())
-                    .children(buttons),
+                    .child(div().flex().flex_wrap().gap(theme::s_8()).children(buttons))
+                    .child(smart),
             )
             .child(self.contents_row(cursor == Some(PanelItem::Contents), cx))
             .into_any_element()
@@ -604,7 +683,10 @@ impl Explorer {
                 match facet {
                     Facet::Type => "filter-type-clear",
                     Facet::Size => "filter-size-clear",
-                    Facet::Date | Facet::Content => "filter-date-clear",
+                    Facet::Date => "filter-date-clear",
+                    Facet::Resolution => "filter-resolution-clear",
+                    Facet::Duration => "filter-duration-clear",
+                    Facet::Content => "filter-contents-clear",
                 },
                 Icon::Close,
                 label,
