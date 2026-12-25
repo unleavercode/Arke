@@ -169,9 +169,14 @@ impl Shelf {
 
     fn set_smart_items(&mut self, found: impl IntoIterator<Item = (PathBuf, bool)>) -> bool {
         let before = self.items.clone();
+        let manual_over = self.manual_items.len().saturating_sub(MAX_ITEMS);
+        self.manual_items.drain(..manual_over);
         self.items = self.manual_items.clone();
         let mut seen: HashSet<String> = self.items.iter().map(|i| folder_key(&i.path)).collect();
         for (path, is_dir) in found {
+            if self.items.len() >= MAX_ITEMS {
+                break;
+            }
             if seen.insert(folder_key(&path)) {
                 self.items.push(ShelfItem {
                     path,
@@ -180,8 +185,6 @@ impl Shelf {
                 });
             }
         }
-        let over = self.items.len().saturating_sub(MAX_ITEMS);
-        self.items.drain(..over);
         self.items != before
     }
 
@@ -949,6 +952,26 @@ mod tests {
         assert_eq!(shelf.add([(p("/movie.mkv"), false)]), 1);
         shelf.set_smart_items([]);
         assert_eq!(shelf.present(), [p("/movie.mkv")]);
+    }
+
+    #[test]
+    fn smart_results_never_evict_manual_items_at_the_shelf_limit() {
+        let mut shelf = Shelf::default();
+        let manual: Vec<_> = (0..MAX_ITEMS)
+            .map(|n| (p(&format!("/manual/{n}")), false))
+            .collect();
+        shelf.add(manual.clone());
+
+        shelf.set_smart_items((0..10).map(|n| (p(&format!("/smart/{n}")), false)));
+
+        assert_eq!(
+            shelf
+                .items()
+                .iter()
+                .map(|item| item.path.clone())
+                .collect::<Vec<_>>(),
+            manual.into_iter().map(|(path, _)| path).collect::<Vec<_>>()
+        );
     }
 
     #[test]

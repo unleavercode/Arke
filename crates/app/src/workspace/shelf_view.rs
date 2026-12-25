@@ -454,6 +454,9 @@ impl Workspace {
         if open {
             let fs = Arc::clone(&self.services.fs);
             ShelfStore::global(cx).update(cx, |store, cx| store.recheck(fs, cx));
+            self.active_view().update(cx, |explorer, cx| {
+                explorer.refresh_smart_shelf(id, cx);
+            });
         }
         cx.notify();
     }
