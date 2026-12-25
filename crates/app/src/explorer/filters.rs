@@ -1021,7 +1021,7 @@ impl Reading {
                         if self.cancel.load(Ordering::Relaxed) {
                             return;
                         }
-                        let path = self.dir.join(&*entry.name);
+                        let path = entry.path_in(&self.dir);
                         let hit = self.matcher.find_in(&*self.fs, &path, &self.cancel);
                         self.read.fetch_add(1, Ordering::Relaxed);
                         if hit.is_some() {

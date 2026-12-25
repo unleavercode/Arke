@@ -429,7 +429,7 @@ impl KnownHere {
         if self.places.is_empty() || !entry.is_dir_like() {
             return None;
         }
-        let key = arke_core::path::key(&self.dir.join(&*entry.name));
+        let key = arke_core::path::key(&entry.path_in(&self.dir));
         self.places
             .iter()
             .find(|(place, _)| *place == key)

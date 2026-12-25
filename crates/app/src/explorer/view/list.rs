@@ -674,11 +674,11 @@ impl Explorer {
     ) -> Vec<Option<ItemPicture>> {
         self.folder_sizes_shown(entries, range.clone(), cx);
         self.cloud_items_shown(entries, range.clone(), cx);
-        let Some(dir) = self.current_path().map(Path::to_path_buf) else {
+        let Some(dir) = self.model.as_ref().map(|model| model.path.clone()) else {
             return Vec::new();
         };
         // Elsewhere (network shares) only type icons: they read no file.
-        let allowed = self.media_ok(&dir, cx);
+        let allowed = self.shelf_id.is_some() || self.media_ok(&dir, cx);
         let thumb_px = (thumbnails && self.display.show_thumbnails).then(|| self.thumbnail_px());
         let video_percent = self.display.video_thumbnail_percent;
         let video_percentages = crate::settings::parse_video_thumbnail_percentages(
@@ -780,7 +780,7 @@ impl Explorer {
                 continue;
             };
             if crate::media::is_file_link(entry) {
-                let path = dir.join(&*entry.name);
+                let path = entry.path_in(&dir);
                 let key = self
                     .media
                     .update(cx, |media, cx| media.shown_key(path, entry, px, cx))
@@ -797,7 +797,7 @@ impl Explorer {
             if entry.extension() != "lnk" {
                 continue;
             }
-            let path = dir.join(&*entry.name);
+            let path = entry.path_in(&dir);
             if let Some(key) = self
                 .media
                 .update(cx, |media, cx| media.shortcut_key(&path, entry, px, cx))
@@ -832,7 +832,7 @@ impl Explorer {
         items
             .map(|ix| {
                 let entry = link(ix)?;
-                media.link_target(&dir.join(&*entry.name), entry).cloned()
+                media.link_target(&entry.path_in(&dir), entry).cloned()
             })
             .collect()
     }
@@ -914,7 +914,7 @@ impl Explorer {
                 if !(by_ini && marked) {
                     return None;
                 }
-                let path = dir.join(&*entry.name);
+                let path = entry.path_in(&dir);
                 // The place a known folder left is an ordinary folder, whatever it says (#1820).
                 if self.known.is_vacated(&path) {
                     return None;

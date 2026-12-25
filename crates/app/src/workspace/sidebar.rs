@@ -493,6 +493,10 @@ pub(crate) struct Sidebar {
     pub(super) place_rename: Option<super::place_rename::PlaceRename>,
     /// The favorite being renamed in place (#259).
     pub(super) favorite_rename: Option<FavoriteRename>,
+    /// A named shelf being renamed in its selector bar.
+    pub(super) shelf_rename: Option<super::shelf_view::ShelfRename>,
+    /// The open smart-rule editor's root and query inputs.
+    pub(super) shelf_rule_editor: Option<super::shelf_view::ShelfRuleEditor>,
     /// The pinned tab being renamed in place.
     pub(super) tab_rename: Option<super::tab_rename::TabRename>,
     /// The folder the tree last followed, and how many places This PC had then.
@@ -582,6 +586,8 @@ impl Sidebar {
             rail_below_scroll: ScrollHandle::new(),
             place_rename: None,
             favorite_rename: None,
+            shelf_rename: None,
+            shelf_rule_editor: None,
             tab_rename: None,
             followed: None,
             follow_pending: std::cell::Cell::new(false),
@@ -848,6 +854,7 @@ pub(super) fn display_name(path: &Path) -> String {
 pub(super) fn location_name(loc: &arke_core::Location) -> String {
     match loc {
         arke_core::Location::Folder(path) => display_name(path),
+        arke_core::Location::Shelf(_) => rust_i18n::t!("shelf.title").into_owned(),
         arke_core::Location::Page(arke_core::NavPage::Home) => {
             rust_i18n::t!("home.title").into_owned()
         }
@@ -962,6 +969,32 @@ impl Workspace {
             .on_add(move |added, _, cx| {
                 if let Added::Shelf(items) = added {
                     let _ = ws.update(cx, |ws, cx| ws.add_to_shelf_from_drop(items, cx));
+                }
+            })
+    }
+
+    pub(super) fn named_shelf_drop_place(id: &str, ws: gpui::WeakEntity<Self>) -> DropPlace {
+        let id = id.to_owned();
+        DropPlace::new(DropTarget::Shelf, Self::tab_target(&ws))
+            .key(format!("shelf-tab:{id}"))
+            .on_add(move |added, _, cx| {
+                if let Added::Shelf(items) = added {
+                    let id = id.clone();
+                    let _ = ws.update(cx, |ws, cx| ws.add_to_shelf_named(id, items, cx));
+                }
+            })
+    }
+
+    pub(super) fn shelf_root_drop_place(id: &str, ws: gpui::WeakEntity<Self>) -> DropPlace {
+        let id = id.to_owned();
+        DropPlace::new(DropTarget::Shelf, Self::tab_target(&ws))
+            .key(format!("shelf-root:{id}"))
+            .on_add(move |added, _, cx| {
+                if let Added::Shelf(items) = added
+                    && let Some((path, true)) = items.into_iter().find(|(_, is_dir)| *is_dir)
+                {
+                    let id = id.clone();
+                    let _ = ws.update(cx, |ws, cx| ws.shelf_root_dropped(&id, path, cx));
                 }
             })
     }

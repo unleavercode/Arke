@@ -392,6 +392,7 @@ fn hwnd_text(hwnd: isize) -> String {
 fn location_json(location: &Location) -> Value {
     match location {
         Location::Folder(path) => json!({ "kind": "folder", "path": path.to_string_lossy() }),
+        Location::Shelf(id) => json!({ "kind": "shelf", "id": id }),
         Location::Remote(url) => json!({ "kind": "remote", "url": url }),
         Location::Search { path, query } => {
             let mut search = json!({ "kind": "search", "query": query });
@@ -744,6 +745,7 @@ pub(crate) fn probe(path: &Path) -> Probe {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Location {
     Folder(PathBuf),
+    Shelf(String),
     /// SFTP or WebDAV
     Remote(String),
     Search {
@@ -834,6 +836,7 @@ type SearchKey = (usize, Option<usize>, bool, u64);
 #[derive(Debug)]
 enum Spot {
     Page(Page),
+    Shelf(String),
     Search {
         path: Option<PathBuf>,
         query: String,
@@ -847,6 +850,9 @@ impl Spot {
             return Self::Page(page);
         }
         let explorer = pane.explorer;
+        if let Some(id) = &explorer.shelf_id {
+            return Self::Shelf(id.clone());
+        }
         if searching(explorer) {
             return Self::Search {
                 path: search_root(explorer).map(Path::to_path_buf),
@@ -861,7 +867,10 @@ impl Spot {
         let explorer = pane.explorer;
         match (self, pane.page) {
             (Self::Page(was), Some(now)) => *was == now,
-            (Self::Page(_), None) | (Self::Search { .. } | Self::Path(_), Some(_)) => false,
+            (Self::Page(_), None)
+            | (Self::Shelf(_), Some(_))
+            | (Self::Search { .. } | Self::Path(_), Some(_)) => false,
+            (Self::Shelf(was), None) => explorer.shelf_id.as_deref() == Some(was),
             (Self::Search { path, query }, None) => {
                 searching(explorer)
                     && *query == explorer.query
@@ -955,6 +964,9 @@ fn location_of(pane: &PaneInput<'_>) -> Location {
         None => {}
     }
     let explorer = pane.explorer;
+    if let Some(id) = &explorer.shelf_id {
+        return Location::Shelf(id.clone());
+    }
     if searching(explorer) {
         let path = search_root(explorer);
         if path.is_some_and(in_archive) {

@@ -47,6 +47,9 @@ pub(crate) fn reload_places_of(targets: Vec<PlacesTarget>) {
 impl Explorer {
     /// Path to show right now: the target while navigating, so feedback is immediate.
     pub(crate) fn display_path(&self) -> Option<&Path> {
+        if self.shelf_id.is_some() {
+            return None;
+        }
         self.pending
             .as_ref()
             .map(|p| p.path.as_path())
@@ -65,6 +68,9 @@ impl Explorer {
     }
 
     pub(crate) fn current_path(&self) -> Option<&Path> {
+        if self.shelf_id.is_some() {
+            return None;
+        }
         self.model.as_ref().map(|m| m.path.as_path())
     }
 
@@ -105,6 +111,9 @@ impl Explorer {
     /// `\server\share`), the name given to a mapped drive or network place, or a known folder's
     /// own name wherever it was moved to (#1820).
     pub(crate) fn folder_title(&self) -> SharedString {
+        if let Some(name) = &self.shelf_name {
+            return name.clone().into();
+        }
         match self.display_path() {
             Some(p) => self
                 .place_name(p)
@@ -275,6 +284,8 @@ impl Explorer {
         select: Vec<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
+        self.shelf_search.stop();
+        self.shelf_searching = None;
         // A network location was opened, so the NAS is awake and global search can refresh its
         // index.
         crate::global_search::GlobalSearch::wake(&path, cx);
@@ -727,6 +738,7 @@ impl Explorer {
                     self.navigate(path, kind, cx);
                 }
             }
+            Location::Shelf(id) => self.open_shelf(id, kind, cx),
             Location::Page(page) => {
                 let from = self.here();
                 self.history.commit(kind, from, &Location::Page(page));
@@ -741,6 +753,9 @@ impl Explorer {
     /// Where the pane is for the history: the page over it, else its folder (`None` before the
     /// first folder is listed).
     pub(super) fn here(&self) -> Option<Location> {
+        if let Some(id) = &self.shelf_id {
+            return Some(Location::Shelf(id.clone()));
+        }
         self.current_path().map(|path| {
             self.page
                 .map_or_else(|| Location::Folder(path.to_path_buf()), Location::Page)
@@ -755,10 +770,7 @@ impl Explorer {
             return false;
         }
         // The folder still opening counts: a tab restored on Home has not listed it yet.
-        let from = self.display_path().map(|path| {
-            self.page
-                .map_or_else(|| Location::Folder(path.to_path_buf()), Location::Page)
-        });
+        let from = self.here();
         self.page = Some(page);
         if start {
             self.history = History::default();
@@ -783,20 +795,19 @@ impl Explorer {
         {
             return PageClosed::Nothing;
         }
-        let Some(path) = self.current_path().map(Path::to_path_buf) else {
-            return PageClosed::Nothing;
-        };
         let Some(page) = self.page.take() else {
             return PageClosed::Nothing;
         };
-        let folder = Location::Folder(path);
-        let kind = if self.history.back_target() == Some(&folder) {
+        let Some(here) = self.here() else {
+            self.page = Some(page);
+            return PageClosed::Nothing;
+        };
+        let kind = if self.history.back_target() == Some(&here) {
             NavKind::Back
         } else {
             NavKind::New
         };
-        self.history
-            .commit(kind, Some(Location::Page(page)), &folder);
+        self.history.commit(kind, Some(Location::Page(page)), &here);
         if kind == NavKind::Back {
             PageClosed::Undone
         } else {

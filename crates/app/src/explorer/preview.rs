@@ -466,7 +466,7 @@ impl Explorer {
                 view.iter().find(|e| e.name == *name)?
             }
         };
-        Some((model.path.join(&*entry.name), entry.clone()))
+        Some((entry.path_in(&model.path), entry.clone()))
     }
 
     /// What the preview draws from this pane's state.

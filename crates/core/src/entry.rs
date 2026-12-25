@@ -30,6 +30,8 @@ pub struct Entry {
     /// The name File Explorer shows for a folder whose `desktop.ini` names it (#370), such as
     /// "文件" for Documents; it sorts, filters and jumps by that name. Paths use [`Self::name`].
     pub shown: Option<Arc<str>>,
+    /// Full path when the entry belongs to a virtual listing such as a shelf.
+    pub path: Option<PathBuf>,
 }
 
 /// What an [`Entry`] is.
@@ -155,7 +157,29 @@ impl Entry {
             mode: 0,
             collation: OnceLock::new(),
             shown: None,
+            path: None,
         }
+    }
+
+    /// The path when this entry is shown under `directory`.
+    pub fn path_in(&self, directory: &std::path::Path) -> PathBuf {
+        self.path
+            .clone()
+            .unwrap_or_else(|| directory.join(&*self.name))
+    }
+
+    /// Gives a virtual-list entry a stable identity and its original full path.
+    #[must_use]
+    pub fn at_path(mut self, path: PathBuf) -> Self {
+        let name: Arc<str> = path.to_string_lossy().into_owned().into();
+        self.sort_key = lowercase(&name);
+        self.name = name;
+        self.shown = path
+            .file_name()
+            .map(|name| Arc::from(name.to_string_lossy().as_ref()));
+        self.path = Some(path);
+        self.collation = OnceLock::new();
+        self
     }
 
     /// The name's place in File Explorer's name order (`collate.rs`), made the first time it's
@@ -279,7 +303,11 @@ impl Entry {
         if self.is_hidden() && self.is_system() && !show_protected {
             return true;
         }
-        !show_hidden && self.counts_as_hidden(&self.name, dot_hidden)
+        let name = self
+            .path
+            .as_ref()
+            .map_or(&*self.name, |_| self.shown_name());
+        !show_hidden && self.counts_as_hidden(name, dot_hidden)
     }
 
     /// Whether this entry, named `name`, is one "Show hidden items" is about.
@@ -711,6 +739,9 @@ mod tests {
         assert!(dot.concealed_with(false, true, false));
         assert!(!dot.concealed_with(true, true, false));
         assert!(!plain.concealed_with(false, true, false));
+        let virtual_dot =
+            Entry::new(".private", EntryKind::File, 1, None, 0).at_path("/root/.private".into());
+        assert!(virtual_dot.concealed_with(false, true, false));
     }
 
     #[test]

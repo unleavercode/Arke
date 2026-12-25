@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -88,11 +88,11 @@ impl Explorer {
         };
         let laid = self.photo_wall(&list, width);
         let first = laid.wall.first_at(self.photo_scroll_top()).unwrap_or(0);
-        if let Some(dir) = self.current_path().map(Path::to_path_buf) {
+        if let Some(dir) = self.model.as_ref().map(|model| model.path.clone()) {
             // The headers of the whole folder are read: a few reads for each picture, which over
             // the network is the line taken for pictures not on screen (#1606). There the wall
             // takes the shapes from the thumbnails as they come, as for videos.
-            let allowed = self.media_is_local(&dir, cx);
+            let allowed = self.shelf_id.is_some() || self.media_is_local(&dir, cx);
             self.photos.headers.want(
                 &dir,
                 &list,
@@ -220,14 +220,14 @@ impl Explorer {
         shown: &[usize],
         cx: &mut Context<Self>,
     ) -> HashMap<usize, Option<FolderCover>> {
-        let Some(dir) = self.current_path().map(Path::to_path_buf) else {
+        let Some(dir) = self.model.as_ref().map(|model| model.path.clone()) else {
             return HashMap::new();
         };
         let requests = shown.iter().filter_map(|&ix| {
             let entry = entries.get(ix)?;
             entry
                 .is_dir_like()
-                .then(|| (ix, dir.join(entry.name.as_ref()), entry.modified))
+                .then(|| (ix, entry.path_in(&dir), entry.modified))
         });
         requests
             .map(|(ix, path, modified)| (ix, self.folder_cover(path, modified, cx)))
@@ -256,7 +256,7 @@ impl Explorer {
         // Items with no header to read (videos, documents) take their thumbnail's shape.
         let scale = self.measured.ui_scale;
         let icon = tile_icon(laid.wall.col_w);
-        if let Some(dir) = self.current_path().map(Path::to_path_buf) {
+        if let Some(dir) = self.model.as_ref().map(|model| model.path.clone()) {
             for (k, &ix) in shown.iter().enumerate() {
                 if let (Some(entry), Some(Some(picture))) = (entries.get(ix), images.get(k))
                     && !entry.is_dir_like()
@@ -275,9 +275,9 @@ impl Explorer {
             .map(|r| (Arc::clone(&r.name), (r.input.clone(), r.problem)));
         let single = self.selection.len() <= 1;
         let unread = self
-            .current_path()
-            .map(Path::to_path_buf)
-            .is_some_and(|dir| self.network_unread(&dir, cx));
+            .model
+            .as_ref()
+            .is_some_and(|model| self.network_unread(&model.path, cx));
         let folder_covers = self.folder_covers(&entries, shown, cx);
         let now = Instant::now();
         let moves = self.photos.moves.borrow();
@@ -367,10 +367,10 @@ impl Explorer {
         if leaving.is_empty() {
             return Vec::new();
         }
-        let Some(dir) = self.current_path().map(Path::to_path_buf) else {
+        let Some(dir) = self.model.as_ref().map(|model| model.path.clone()) else {
             return Vec::new();
         };
-        let allowed = self.media_ok(&dir, cx);
+        let allowed = self.shelf_id.is_some() || self.media_ok(&dir, cx);
         let thumbnails = self.display.show_thumbnails;
         let scale = self.measured.ui_scale;
         let icon = tile_icon(laid.wall.col_w);
@@ -681,11 +681,11 @@ impl Explorer {
             self.folder_sizes_shown(entries, lo..hi + 1, cx);
             self.cloud_items_shown(entries, lo..hi + 1, cx);
         }
-        let Some(dir) = self.current_path().map(Path::to_path_buf) else {
+        let Some(dir) = self.model.as_ref().map(|model| model.path.clone()) else {
             return (vec![None; shown.len()], vec![false; shown.len()]);
         };
         // Elsewhere (network shares) only type icons: they read no file.
-        let allowed = self.media_ok(&dir, cx);
+        let allowed = self.shelf_id.is_some() || self.media_ok(&dir, cx);
         let thumbnails = self.display.show_thumbnails;
         let video_percent = self.display.video_thumbnail_percent;
         let video_percentages = crate::settings::parse_video_thumbnail_percentages(

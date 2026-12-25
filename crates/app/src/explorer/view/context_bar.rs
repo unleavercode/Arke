@@ -1010,11 +1010,11 @@ impl Explorer {
         let model = self.model.as_ref()?;
         let entry = self.view()?.get(ix)?.clone();
         if entry.is_dir_like() {
-            return Some((model.path.join(&*entry.name), true));
+            return Some((entry.path_in(&model.path), true));
         }
         // By the name first: this is asked for each row drawn.
         if is_zip(&entry.name)
-            && let Some(zip) = into_zip(&model.path.join(&*entry.name))
+            && let Some(zip) = into_zip(&entry.path_in(&model.path))
         {
             return Some((zip, true));
         }
@@ -1033,7 +1033,7 @@ impl Explorer {
         let view = self.view()?;
         let entry = view.get(ix)?;
         (!entry.is_dir_like() && super::super::dnd::runs_dropped_files(&entry.name))
-            .then(|| DropPlace::program(model.path.join(&*entry.name), Self::drop_tab(cx)))
+            .then(|| DropPlace::program(entry.path_in(&model.path), Self::drop_tab(cx)))
     }
 
     /// Total size of the selection: its files, and its folders whose size is known. Skipped

@@ -82,7 +82,9 @@ used. Feedback in [issues](https://github.com/Koimsurai/Arke/issues) is welcome.
   Home › Home, or a right click on its heading, hides any of those parts on its own (a hidden part
   isn't built or read). The same card turns the page off: so does hiding the last part, or Home in the sidebar. While it is off nothing opens
   it, and what would (a new window or tab, Win+E) opens the user folder.
-- Spring-loaded folders, and a shelf for collecting files from different folders.
+- Spring-loaded folders, and multiple named shelves for collecting files from different folders.
+  Smart Search rules keep shelves refreshed, and any shelf can open in the Explorer's Photos,
+  Large Icons, Details, List or Columns view.
 - One window by default: folders from other apps, Win+E and starting Arke again add a tab to the
   window you used last. Turn off "Single window" in Settings for a window each. Only a window on the
   virtual desktop you are on is used: with none there, a new window opens on it.

@@ -168,7 +168,7 @@ impl Explorer {
         }
         let name = self.view().and_then(|list| {
             list.iter()
-                .find(|e| e.is_dir_like() && dir.join(&*e.name) == path)
+                .find(|e| e.is_dir_like() && e.path_in(&dir) == path)
                 .map(|e| Arc::clone(&e.name))
         });
         let Some(name) = name else {

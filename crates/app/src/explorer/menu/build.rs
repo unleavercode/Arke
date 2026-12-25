@@ -148,7 +148,7 @@ impl Explorer {
         };
         view.iter()
             .filter(|e| self.selection.contains(&e.name))
-            .map(|e| (model.path.join(&*e.name), e.is_dir_like()))
+            .map(|e| (e.path_in(&model.path), e.is_dir_like()))
             .collect()
     }
 

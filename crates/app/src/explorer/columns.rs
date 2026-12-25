@@ -647,7 +647,7 @@ impl Explorer {
         let keys: Vec<Option<MediaKey>> = range
             .map(|ix| {
                 let entry = entries.get(ix)?;
-                let path = dir.join(&*entry.name);
+                let path = entry.path_in(&dir);
                 let key = self
                     .media
                     .update(cx, |media, cx| media.shown_key(path, entry, None, cx))?;
@@ -697,7 +697,7 @@ impl Explorer {
         range
             .filter_map(|ix| entries.get(ix).map(|e| (ix, e)))
             .map(|(ix, entry)| {
-                let path = dir.join(&*entry.name);
+                let path = entry.path_in(&dir);
                 let current = marked == path;
                 let is_dir = entry.is_dir_like();
                 // A known folder here (Downloads, wherever the user put it) has its own name, as
@@ -1413,7 +1413,7 @@ impl Explorer {
     pub(super) fn level_item(&self, level: usize, ix: usize) -> Option<(PathBuf, bool)> {
         let listing = self.column_view.levels.get(level)?.listing.as_ref()?;
         let entry = listing.model.entries.get(ix)?;
-        Some((listing.model.path.join(&*entry.name), entry.is_dir_like()))
+        Some((entry.path_in(&listing.model.path), entry.is_dir_like()))
     }
 
     /// The kind of row `ix` in `level`'s column, for the drag card's icon.

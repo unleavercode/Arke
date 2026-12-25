@@ -317,7 +317,7 @@ impl Explorer {
 /// What `entry` of `dir` gives: a picture's size from its header, a video's or audio file's
 /// details from the system. Background thread.
 fn read_one(fs: &dyn Fs, shell: &dyn Shell, dir: &Path, entry: &Entry) -> Seen {
-    let path = dir.join(&*entry.name);
+    let path = entry.path_in(&dir);
     if can_read_photo_header(entry) {
         let cache = crate::media::thumb_cache();
         let meta = arke_core::photo_meta::load(cache, fs, &path, entry.modified, entry.size);

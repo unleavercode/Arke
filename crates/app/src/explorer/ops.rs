@@ -1984,7 +1984,7 @@ impl Explorer {
         };
         view.iter()
             .filter(|e| self.selection.contains(&e.name))
-            .map(|e| (model.path.join(&*e.name), Arc::clone(&e.name)))
+            .map(|e| (e.path_in(&model.path), Arc::clone(&e.name)))
             .collect()
     }
 

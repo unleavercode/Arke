@@ -164,7 +164,7 @@ impl Explorer {
     ) -> VideoScrub {
         let count = decor.video_frame_count();
         let path = (count > 1)
-            .then(|| self.current_path().map(|dir| dir.join(&*entry.name)))
+            .then(|| self.model.as_ref().map(|model| entry.path_in(&model.path)))
             .flatten();
         let (frame_index, hovered) = path
             .as_deref()

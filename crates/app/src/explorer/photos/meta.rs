@@ -123,11 +123,11 @@ impl Headers {
             return;
         }
         self.checked = Some(Arc::clone(list));
-        let missing: Vec<(usize, Arc<str>, Option<SystemTime>, u64)> = list
+        let missing: Vec<(usize, Arc<str>, Option<SystemTime>, u64, PathBuf)> = list
             .iter()
             .enumerate()
             .filter(|(_, e)| arke_core::filetype::can_read_photo_header(e) && self.get(e).is_none())
-            .map(|(ix, e)| (ix, Arc::clone(&e.name), e.modified, e.size))
+            .map(|(ix, e)| (ix, Arc::clone(&e.name), e.modified, e.size, e.path_in(dir)))
             .collect();
         if missing.is_empty() {
             self.job = None;
@@ -144,9 +144,8 @@ impl Headers {
         self.job = Some(job);
         let fs = Arc::clone(fs);
         let tx = tx.clone();
-        let dir = dir.to_path_buf();
         spawn_thread("photo-headers", move || {
-            read_all(&missing, &dir, fs.as_ref(), (&cancel, &focus), |batch| {
+            read_all(&missing, fs.as_ref(), (&cancel, &focus), |batch| {
                 tx.send(AppEvent::PhotoHeaders { job: id, batch }).is_ok()
             });
         });
@@ -178,12 +177,11 @@ impl Headers {
     }
 }
 
-/// Reads the headers of `items` (list index, name, modified, size) of `dir`, nearest to `focus`
+/// Reads the headers of `items` (list index, name, modified, size, path) nearest to `focus`
 /// first, until done or `cancel`; `send` gets each batch and says whether anyone still listens.
 /// Background thread.
 fn read_all(
-    items: &[(usize, Arc<str>, Option<SystemTime>, u64)],
-    dir: &std::path::Path,
+    items: &[(usize, Arc<str>, Option<SystemTime>, u64, PathBuf)],
     fs: &dyn arke_core::Fs,
     (cancel, focus): (&AtomicBool, &AtomicUsize),
     mut send: impl FnMut(Vec<Found>) -> bool,
@@ -212,8 +210,8 @@ fn read_all(
         done[k] = true;
         left -= 1;
         cursor = k + 1;
-        let (_, name, modified, size) = &items[k];
-        let meta = arke_core::photo_meta::load(cache, fs, &dir.join(&**name), *modified, *size);
+        let (_, name, modified, size, path) = &items[k];
+        let meta = arke_core::photo_meta::load(cache, fs, path, *modified, *size);
         batch.push((Arc::clone(name), *modified, *size, meta));
         if batch.len() >= BATCH_MAX || last_batch.elapsed() >= BATCH_EVERY {
             if !send(std::mem::take(&mut batch)) {

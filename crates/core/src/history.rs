@@ -38,6 +38,8 @@ pub enum NavPage {
 pub enum Location {
     /// A folder.
     Folder(PathBuf),
+    /// A named shelf.
+    Shelf(String),
     /// A page shown over the tab.
     Page(NavPage),
 }
@@ -47,7 +49,7 @@ impl Location {
     pub fn as_folder(&self) -> Option<&Path> {
         match self {
             Self::Folder(path) => Some(path),
-            Self::Page(_) => None,
+            Self::Shelf(_) | Self::Page(_) => None,
         }
     }
 }

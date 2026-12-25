@@ -2780,7 +2780,7 @@ impl Explorer {
         dragged
             .iter()
             .all(|e| e.is_dir_like())
-            .then(|| dragged.iter().map(|e| model.path.join(&*e.name)).collect())
+            .then(|| dragged.iter().map(|e| e.path_in(&model.path)).collect())
     }
 
     /// What to build the drag image from for item `ix`, the one under the cursor.

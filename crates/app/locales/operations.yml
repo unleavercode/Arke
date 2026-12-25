@@ -4594,6 +4594,150 @@ shelf.title:
   it: Scaffale
   pl: Półka
   uk: Полиця
+shelf.add:
+  en: New shelf
+  zh-TW: 新增暫存架
+  zh-CN: 新建暂存架
+  de: Neue Ablage
+  es: Nueva bandeja
+  pt-BR: Nova prateleira
+  ja: 新しいシェルフ
+  ru: "Новая полка"
+  fr: "Nouvelle étagère"
+  ko: "새 임시 보관함"
+  th: "ชั้นวางใหม่"
+  vi: Ngăn tạm mới
+  it: Nuovo scaffale
+  pl: Nowa półka
+  uk: Нова полиця
+shelf.rename:
+  en: Rename
+  zh-TW: 重新命名
+  zh-CN: 重命名
+  de: Umbenennen
+  es: Cambiar nombre
+  pt-BR: Renomear
+  ja: 名前を変更
+  ru: "Переименовать"
+  fr: "Renommer"
+  ko: "이름 바꾸기"
+  th: "เปลี่ยนชื่อ"
+  vi: Đổi tên
+  it: Rinomina
+  pl: Zmień nazwę
+  uk: Перейменувати
+shelf.delete:
+  en: Delete
+  zh-TW: 刪除
+  zh-CN: 删除
+  de: Löschen
+  es: Eliminar
+  pt-BR: Excluir
+  ja: 削除
+  ru: "Удалить"
+  fr: "Supprimer"
+  ko: "삭제"
+  th: "ลบ"
+  vi: Xóa
+  it: Elimina
+  pl: Usuń
+  uk: Видалити
+shelf.open_explorer:
+  en: Open
+  zh-TW: 開啟
+  zh-CN: 打开
+  de: Öffnen
+  es: Abrir
+  pt-BR: Abrir
+  ja: 開く
+  ru: "Открыть"
+  fr: "Ouvrir"
+  ko: "열기"
+  th: "เปิด"
+  vi: Mở
+  it: Apri
+  pl: Otwórz
+  uk: Відкрити
+shelf.smart_rule:
+  en: Smart Search
+  zh-TW: 智慧搜尋
+  zh-CN: 智能搜索
+  de: Intelligente Suche
+  es: Búsqueda inteligente
+  pt-BR: Busca inteligente
+  ja: スマート検索
+  ru: "Умный поиск"
+  fr: "Recherche intelligente"
+  ko: "스마트 검색"
+  th: "ค้นหาอัจฉริยะ"
+  vi: Tìm kiếm thông minh
+  it: Ricerca intelligente
+  pl: Inteligentne wyszukiwanie
+  uk: Розумний пошук
+shelf.smart_root:
+  en: Root folder
+  zh-TW: 根資料夾
+  zh-CN: 根文件夹
+  de: Stammordner
+  es: Carpeta raíz
+  pt-BR: Pasta raiz
+  ja: ルート フォルダー
+  ru: "Корневая папка"
+  fr: "Dossier racine"
+  ko: "루트 폴더"
+  th: "โฟลเดอร์ราก"
+  vi: Thư mục gốc
+  it: Cartella radice
+  pl: Folder główny
+  uk: Коренева папка
+shelf.smart_query:
+  en: Search query (for example res:4k)
+  zh-TW: 搜尋查詢（例如 res:4k）
+  zh-CN: 搜索查询（例如 res:4k）
+  de: Suchabfrage (z. B. res:4k)
+  es: Consulta de búsqueda (por ejemplo, res:4k)
+  pt-BR: Consulta de busca (por exemplo, res:4k)
+  ja: "検索クエリ（例: res:4k）"
+  ru: "Поисковый запрос (например, res:4k)"
+  fr: "Requête (par exemple, res:4k)"
+  ko: "검색어 (예: res:4k)"
+  th: "คำค้นหา (เช่น res:4k)"
+  vi: Truy vấn tìm kiếm (ví dụ res:4k)
+  it: Query di ricerca (ad esempio res:4k)
+  pl: Zapytanie (na przykład res:4k)
+  uk: Пошуковий запит (наприклад, res:4k)
+shelf.refresh:
+  en: Refresh
+  zh-TW: 重新整理
+  zh-CN: 刷新
+  de: Aktualisieren
+  es: Actualizar
+  pt-BR: Atualizar
+  ja: 更新
+  ru: "Обновить"
+  fr: "Actualiser"
+  ko: "새로 고침"
+  th: "รีเฟรช"
+  vi: Làm mới
+  it: Aggiorna
+  pl: Odśwież
+  uk: Оновити
+shelf.disable_rule:
+  en: Disable rule
+  zh-TW: 停用規則
+  zh-CN: 停用规则
+  de: Regel deaktivieren
+  es: Desactivar regla
+  pt-BR: Desativar regra
+  ja: ルールを無効化
+  ru: "Отключить правило"
+  fr: "Désactiver la règle"
+  ko: "규칙 사용 안 함"
+  th: "ปิดใช้กฎ"
+  vi: Tắt quy tắc
+  it: Disattiva regola
+  pl: Wyłącz regułę
+  uk: Вимкнути правило
 shelf.tip:
   en: "Collect files from different folders here, then copy or move them together. Drop files here"
   zh-TW: "把不同資料夾的檔案先收集到這裡，再一起複製或移動。把檔案拖到這裡"

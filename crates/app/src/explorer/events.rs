@@ -186,6 +186,12 @@ impl Explorer {
                 self.select_in_folder(&dir, names, cx);
             }
             AppEvent::Search(results) => self.handle_search(results, cx),
+            AppEvent::ShelfSearch(results) => self.handle_shelf_search(results, cx),
+            AppEvent::ShelfListing {
+                id,
+                generation,
+                entries,
+            } => self.handle_shelf_listing(id, generation, entries, cx),
             AppEvent::ClipboardSet {
                 result,
                 cut,
@@ -884,12 +890,18 @@ impl Explorer {
     /// Returns whether the history recorded a step (a new folder, not back, forward or refresh).
     fn commit_navigation(&mut self, pending: PendingNav, path: &Path, sorted_by: SortSpec) -> bool {
         self.failed = None;
-        let previous = self.model.as_ref().map(|m| m.path.clone());
+        let previous = self
+            .shelf_id
+            .is_none()
+            .then(|| self.model.as_ref().map(|m| m.path.clone()))
+            .flatten();
         // A page over the pane (Home) is what is left, not the folder under it.
         let from_page = self.page.is_some();
         // Where the pane was: the page over it, else the folder.
         let from = self.here();
         let to = Location::Folder(path.to_path_buf());
+        self.shelf_id = None;
+        self.shelf_name = None;
         let stepped = pending.kind == NavKind::New
             && !pending.fresh
             && from.as_ref().is_some_and(|from| *from != to);

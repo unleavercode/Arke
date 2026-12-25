@@ -34,6 +34,7 @@ pub(super) struct StatusTotal {
 struct Shown {
     /// The folder it was asked in.
     dir: PathBuf,
+    shelf_id: Option<String>,
     request: u64,
     /// Size of the files directly in the folder, from its listing.
     files: u64,
@@ -76,8 +77,10 @@ impl Explorer {
             .filter(|e| e.kind == EntryKind::File)
             .map(|e| e.size)
             .sum();
-        let has_folders = model.entries.iter().any(|e| e.kind == EntryKind::Dir);
+        let has_folders =
+            self.shelf_id.is_none() && model.entries.iter().any(|e| e.kind == EntryKind::Dir);
         let dir = model.path.clone();
+        let shelf_id = self.shelf_id.clone();
         self.status_total.requests += 1;
         let request = self.status_total.requests;
         let (total, walk) = if has_folders {
@@ -96,6 +99,7 @@ impl Explorer {
         };
         self.status_total.shown = Some(Shown {
             dir,
+            shelf_id,
             request,
             files,
             has_folders,
@@ -127,12 +131,9 @@ impl Explorer {
     /// Before each render: leaving the folder, or searching, takes the size off the row.
     pub(super) fn sync_status_total(&mut self) {
         let here = self.model.as_ref().map(|m| m.path.as_path());
-        if self
-            .status_total
-            .shown
-            .as_ref()
-            .is_some_and(|s| self.search.mode || Some(s.dir.as_path()) != here)
-        {
+        if self.status_total.shown.as_ref().is_some_and(|s| {
+            self.search.mode || Some(s.dir.as_path()) != here || s.shelf_id != self.shelf_id
+        }) {
             self.status_total.shown = None;
         }
     }

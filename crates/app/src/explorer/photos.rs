@@ -991,8 +991,9 @@ impl Explorer {
     fn photo_shape(&self, entry: &Entry) -> (f32, bool) {
         if entry.is_dir_like()
             && self
-                .current_path()
-                .map(|dir| (dir.join(entry.name.as_ref()), entry.modified))
+                .model
+                .as_ref()
+                .map(|model| (entry.path_in(&model.path), entry.modified))
                 .is_some_and(|key| {
                     self.photos
                         .folder_covers

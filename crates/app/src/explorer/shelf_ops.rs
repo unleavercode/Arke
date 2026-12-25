@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use arke_core::{DirModel, Entry, Location, NavKind};
 use gpui::{Context, Window};
 use rust_i18n::t;
 
@@ -11,6 +12,170 @@ use super::{AddToShelf, Explorer};
 use crate::shelf::ShelfStore;
 
 impl Explorer {
+    /// Opens a shelf as the pane's current location, without passing its items through a
+    /// directory listing.
+    pub(crate) fn open_shelf(&mut self, id: String, kind: NavKind, cx: &mut Context<Self>) {
+        let store = ShelfStore::global(cx);
+        let Some(shelf) = store.read(cx).shelf_by_id(&id).cloned() else {
+            return;
+        };
+        if self.shelf_id.as_deref() == Some(&id) {
+            self.refresh_smart_shelf(&id, cx);
+            return;
+        }
+        store.update(cx, |store, cx| store.select(&id, cx));
+        let from = self.here();
+        if kind != NavKind::Refresh {
+            self.history
+                .commit(kind, from, &Location::Shelf(id.clone()));
+        }
+        self.dir_service.cancel();
+        self.search.end();
+        self.search.mode = false;
+        self.shelf_id = Some(id.clone());
+        self.shelf_name = Some(shelf.name);
+        self.shelf_searching = None;
+        self.page = None;
+        self.pending = None;
+        self.failed = None;
+        self.error = None;
+        self.show_loading = true;
+        self.selection = arke_core::Selection::default();
+        self.cursor = None;
+        self.scroll_to_top();
+        self.reset_filter(cx);
+        self.reset_collapsed_groups();
+        self.tree_clear();
+        let generation = self.dir_service.current_gen();
+        let sort = self.list_sort();
+        let mut model = DirModel::new(PathBuf::new(), generation, sort);
+        model.set_snapshot(Arc::new(Vec::new()), sort, true);
+        self.model = Some(model);
+        self.reload_shelf_listing(&id, cx);
+        self.refresh_smart_shelf(&id, cx);
+        cx.notify();
+    }
+
+    /// Starts the smart rule's recursive search. The search service shares the same cached
+    /// video-dimensions resolver as Explorer's ordinary searches.
+    pub(crate) fn refresh_smart_shelf(&mut self, id: &str, cx: &mut Context<Self>) {
+        let rule = ShelfStore::global(cx)
+            .read(cx)
+            .shelf_by_id(id)
+            .and_then(|shelf| shelf.smart_rule.clone());
+        let Some(rule) = rule else {
+            if self
+                .shelf_searching
+                .as_ref()
+                .is_some_and(|(searching_id, _)| searching_id == id)
+            {
+                self.shelf_search.stop();
+                self.shelf_searching = None;
+            }
+            return;
+        };
+        let generation = self.shelf_search.start(
+            rule.root,
+            self.display.show_hidden,
+            &rule.query,
+            crate::platform::sys::clock(),
+        );
+        self.shelf_searching = Some((id.to_owned(), generation));
+    }
+
+    pub(crate) fn shelf_rule_changed(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.shelf_id.as_deref() == Some(id) {
+            self.reload_shelf_listing(id, cx);
+        }
+        self.refresh_smart_shelf(id, cx);
+    }
+
+    pub(crate) fn shelf_items_changed(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.shelf_id.as_deref() == Some(id) {
+            self.reload_shelf_listing(id, cx);
+        }
+    }
+
+    /// Applies a completed smart search and refreshes the visible shelf's entries.
+    pub(super) fn handle_shelf_search(
+        &mut self,
+        results: arke_core::SearchResults,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((id, generation)) = self.shelf_searching.as_ref() else {
+            return;
+        };
+        if results.generation != *generation
+            || self.shelf_search.current_gen() != *generation
+            || results.searching
+        {
+            return;
+        }
+        let id = id.clone();
+        let paths = results
+            .hits
+            .iter()
+            .map(|hit| (results.root.join(&*hit.rel), hit.entry.is_dir_like()));
+        ShelfStore::global(cx).update(cx, |store, cx| {
+            store.apply_smart_items(&id, paths, cx);
+        });
+        self.shelf_searching = None;
+        if self.shelf_id.as_deref() == Some(&id) {
+            self.reload_shelf_listing(&id, cx);
+        }
+    }
+
+    /// Reads the current shelf items off the UI thread to populate full Explorer entries.
+    fn reload_shelf_listing(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(shelf) = ShelfStore::global(cx).read(cx).shelf_by_id(id).cloned() else {
+            return;
+        };
+        self.shelf_listing_generation += 1;
+        let generation = self.shelf_listing_generation;
+        let paths: Vec<_> = shelf
+            .items()
+            .iter()
+            .filter(|item| !item.missing)
+            .map(|item| item.path.clone())
+            .collect();
+        let fs = Arc::clone(&self.services.fs);
+        let tx = self.events_tx.clone();
+        let id = id.to_owned();
+        crate::explorer::spawn_thread("shelf-list", move || {
+            let entries = paths
+                .into_iter()
+                .filter_map(|path| fs.stat(&path).ok().map(|entry| entry.at_path(path)))
+                .collect();
+            let _ = tx.send(super::AppEvent::ShelfListing {
+                id: id.to_owned(),
+                generation,
+                entries,
+            });
+        });
+    }
+
+    pub(super) fn handle_shelf_listing(
+        &mut self,
+        id: String,
+        generation: u64,
+        mut entries: Vec<Entry>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shelf_id.as_deref() != Some(&id) || self.shelf_listing_generation != generation {
+            return;
+        }
+        let sort = self.list_sort();
+        sort.sort(&mut entries);
+        if let Some(model) = self.model.as_mut() {
+            model.set_snapshot(Arc::new(entries), sort, true);
+        }
+        self.show_loading = false;
+        self.hidden_count = 0;
+        self.ensure_filtered(cx);
+        self.resolve_cursor();
+        self.after_content_change(cx);
+    }
+
     /// Selected items (or search results) with whether each is a folder.
     fn shelf_targets(&self) -> Vec<(PathBuf, bool)> {
         if self.search.mode {
@@ -21,7 +186,7 @@ impl Explorer {
         };
         view.iter()
             .filter(|e| self.selection.contains(&e.name))
-            .map(|e| (model.path.join(&*e.name), e.is_dir_like()))
+            .map(|e| (e.path_in(&model.path), e.is_dir_like()))
             .collect()
     }
 
@@ -104,7 +269,7 @@ impl Explorer {
         }
         view.iter()
             .filter(|e| self.selection.contains(&e.name))
-            .map(|e| (model.path.join(&*e.name), e.is_dir_like()))
+            .map(|e| (e.path_in(&model.path), e.is_dir_like()))
             .collect()
     }
 

@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arke_core::Fs;
 use gpui::{App, AppContext, Context, Entity, Global, Task};
@@ -24,7 +24,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(400);
 /// Most items kept; adding past this drops the oldest.
 pub(crate) const MAX_ITEMS: usize = 2000;
 /// Written into the file so a later format can tell old files apart.
-const FILE_VERSION: u32 = 1;
+const FILE_VERSION: u32 = 2;
 
 /// One item on the shelf.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,13 +37,43 @@ pub(crate) struct ShelfItem {
     pub(crate) missing: bool,
 }
 
+/// Recursive search rule for a smart shelf.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SmartShelfRule {
+    pub(crate) root: PathBuf,
+    pub(crate) query: String,
+}
+
 /// The items themselves, without GPUI or files.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Shelf {
-    items: Vec<ShelfItem>,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) items: Vec<ShelfItem>,
+    #[serde(default)]
+    manual_items: Vec<ShelfItem>,
+    #[serde(default)]
+    pub(crate) smart_rule: Option<SmartShelfRule>,
+}
+
+impl Default for Shelf {
+    fn default() -> Self {
+        Self::named("default".to_owned(), "Shelf".to_owned())
+    }
 }
 
 impl Shelf {
+    fn named(id: String, name: String) -> Self {
+        Self {
+            id,
+            name,
+            items: Vec::new(),
+            manual_items: Vec::new(),
+            smart_rule: None,
+        }
+    }
+
     pub(crate) fn items(&self) -> &[ShelfItem] {
         &self.items
     }
@@ -72,16 +102,25 @@ impl Shelf {
         let mut added = 0;
         for (path, is_dir) in paths {
             if seen.insert(folder_key(&path)) {
-                self.items.push(ShelfItem {
+                let item = ShelfItem {
                     path,
                     is_dir,
                     missing: false,
-                });
+                };
+                self.manual_items.push(item.clone());
+                self.items.push(item);
                 added += 1;
             }
         }
         let over = self.items.len().saturating_sub(MAX_ITEMS);
         self.items.drain(..over);
+        let retained: HashSet<String> = self
+            .items
+            .iter()
+            .map(|item| folder_key(&item.path))
+            .collect();
+        self.manual_items
+            .retain(|item| retained.contains(&folder_key(&item.path)));
         added
     }
 
@@ -91,11 +130,32 @@ impl Shelf {
             return false;
         };
         self.items.remove(ix);
+        self.manual_items
+            .retain(|item| folder_key(&item.path) != folder_key(path));
         true
     }
 
     pub(crate) fn clear(&mut self) {
         self.items.clear();
+        self.manual_items.clear();
+    }
+
+    fn set_smart_items(&mut self, found: impl IntoIterator<Item = (PathBuf, bool)>) -> bool {
+        let before = self.items.clone();
+        self.items = self.manual_items.clone();
+        let mut seen: HashSet<String> = self.items.iter().map(|i| folder_key(&i.path)).collect();
+        for (path, is_dir) in found {
+            if seen.insert(folder_key(&path)) {
+                self.items.push(ShelfItem {
+                    path,
+                    is_dir,
+                    missing: false,
+                });
+            }
+        }
+        let over = self.items.len().saturating_sub(MAX_ITEMS);
+        self.items.drain(..over);
+        self.items != before
     }
 
     /// Paths of the items that still exist, for copying or moving.
@@ -146,6 +206,22 @@ impl Shelf {
         }
         let mut leaves = leaves.into_iter();
         self.items.retain(|_| !leaves.next().unwrap_or(false));
+        self.manual_items
+            .retain(|item| !moved.contains(&folder_key(&item.path)));
+        for (key, state) in found {
+            if let Some(item) = self
+                .manual_items
+                .iter_mut()
+                .find(|item| folder_key(&item.path) == *key)
+            {
+                if let Some(is_dir) = state {
+                    item.missing = false;
+                    item.is_dir = *is_dir;
+                } else {
+                    item.missing = true;
+                }
+            }
+        }
         stored_changed
     }
 }
@@ -189,35 +265,86 @@ pub(crate) enum ShelfError {
 struct StoredFile {
     version: u32,
     #[serde(default)]
+    shelves: Vec<Shelf>,
+    #[serde(default)]
+    selected: String,
+    /// Version 1 held the sole shelf's items at the top level.
+    #[serde(default)]
     items: Vec<ShelfItem>,
 }
 
 /// Parses the file; unreadable items (a mangled hand edit) are skipped one by one.
-fn parse(bytes: &[u8], path: &Path) -> Result<Shelf, ShelfError> {
+fn parse(bytes: &[u8], path: &Path) -> Result<(Vec<Shelf>, String), ShelfError> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|source| ShelfError::Parse {
             path: path.to_path_buf(),
             source,
         })?;
-    let items: Vec<ShelfItem> = value
-        .get("items")
+    let mut shelves: Vec<Shelf> = value
+        .get("shelves")
         .and_then(serde_json::Value::as_array)
-        .map_or_default(|list| {
-            list.iter()
-                .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                .collect()
-        });
-    let mut shelf = Shelf::default();
-    shelf.add(items.into_iter().map(|i| (i.path, i.is_dir)));
-    Ok(shelf)
+        .map_or_default(|list| list.iter().filter_map(|value| parse_shelf(value)).collect());
+    if shelves.is_empty() {
+        let items: Vec<ShelfItem> = value
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .map_or_default(|list| {
+                list.iter()
+                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                    .collect()
+            });
+        let mut shelf = Shelf::default();
+        shelf.add(items.into_iter().map(|i| (i.path, i.is_dir)));
+        shelves.push(shelf);
+    }
+    let selected = value
+        .get("selected")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| shelves.iter().any(|shelf| shelf.id == *id))
+        .map_or_else(|| shelves[0].id.clone(), str::to_owned);
+    Ok((shelves, selected))
 }
 
-/// Reads the file; a missing file is an empty shelf.
-pub(crate) fn load(path: &Path) -> Result<Shelf, ShelfError> {
+fn parse_shelf(value: &serde_json::Value) -> Option<Shelf> {
+    let id = value.get("id")?.as_str()?.to_owned();
+    let name = value.get("name")?.as_str()?.to_owned();
+    let mut shelf = Shelf::named(id, name);
+    shelf.smart_rule = value
+        .get("smart_rule")
+        .and_then(|rule| serde_json::from_value(rule.clone()).ok());
+    let read_items = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map_or_else(Vec::new, |items| {
+                items
+                    .iter()
+                    .filter_map(|value| serde_json::from_value::<ShelfItem>(value.clone()).ok())
+                    .collect()
+            })
+    };
+    shelf.items = read_items("items");
+    shelf.manual_items = if value.get("manual_items").is_some() {
+        read_items("manual_items")
+    } else {
+        shelf.items.clone()
+    };
+    let mut seen = HashSet::new();
+    shelf
+        .items
+        .retain(|item| seen.insert(folder_key(&item.path)));
+    Some(shelf)
+}
+
+/// Reads the file; a missing file is the default shelf.
+pub(crate) fn load(path: &Path) -> Result<(Vec<Shelf>, String), ShelfError> {
     match std::fs::read(path) {
         Ok(bytes) => parse(&bytes, path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Shelf::default()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let shelf = Shelf::default();
+            Ok((vec![shelf.clone()], shelf.id))
+        }
         Err(source) => Err(ShelfError::Read {
             path: path.to_path_buf(),
             source,
@@ -226,7 +353,7 @@ pub(crate) fn load(path: &Path) -> Result<Shelf, ShelfError> {
 }
 
 /// Writes through a temporary file and a rename.
-fn save(path: &Path, items: Vec<ShelfItem>) -> Result<(), ShelfError> {
+fn save(path: &Path, shelves: Vec<Shelf>, selected: String) -> Result<(), ShelfError> {
     let write_err = |source| ShelfError::Write {
         path: path.to_path_buf(),
         source,
@@ -236,7 +363,9 @@ fn save(path: &Path, items: Vec<ShelfItem>) -> Result<(), ShelfError> {
     }
     let file = StoredFile {
         version: FILE_VERSION,
-        items,
+        shelves,
+        selected,
+        items: Vec::new(),
     };
     let json = serde_json::to_vec_pretty(&file).map_err(ShelfError::Encode)?;
     let tmp = path.with_extension("json.tmp");
@@ -250,7 +379,8 @@ pub(crate) fn default_path() -> Option<PathBuf> {
 
 /// The app-wide shelf, shared by every window and tab.
 pub(crate) struct ShelfStore {
-    shelf: Shelf,
+    shelves: Vec<Shelf>,
+    selected: String,
     path: Option<PathBuf>,
     /// The file has been read
     loaded: bool,
@@ -258,7 +388,7 @@ pub(crate) struct ShelfStore {
     edited: bool,
     /// Keys of items being moved out; they leave once gone from their old place
     moving: HashSet<String>,
-    writer: Option<flume::Sender<Vec<ShelfItem>>>,
+    writer: Option<flume::Sender<(Vec<Shelf>, String)>>,
     save_task: Option<Task<()>>,
     check_task: Option<Task<()>>,
 }
@@ -272,7 +402,8 @@ impl ShelfStore {
     /// (tests, benchmarks).
     pub(crate) fn init(path: Option<PathBuf>, cx: &mut App) -> Entity<Self> {
         let store = cx.new(|_| Self {
-            shelf: Shelf::default(),
+            shelves: vec![Shelf::default()],
+            selected: "default".to_owned(),
             path: path.clone(),
             loaded: path.is_none(),
             edited: false,
@@ -285,18 +416,22 @@ impl ShelfStore {
         let Some(path) = path else {
             return store;
         };
-        let (tx, rx) = flume::bounded::<Shelf>(1);
+        let (tx, rx) = flume::bounded::<(Vec<Shelf>, String)>(1);
         crate::explorer::spawn_thread("shelf-load", move || {
-            let shelf = load(&path).unwrap_or_else(|err| {
+            let shelves = load(&path).unwrap_or_else(|err| {
                 log::warn!("{err}");
-                Shelf::default()
+                let shelf = Shelf::default();
+                (vec![shelf.clone()], shelf.id)
             });
-            let _ = tx.send(shelf);
+            let _ = tx.send(shelves);
         });
         let weak = store.downgrade();
         cx.spawn(async move |cx| {
-            let shelf = rx.recv_async().await.unwrap_or_default();
-            let _ = weak.update(cx, |store, cx| store.finish_loading(shelf, cx));
+            let shelves = rx.recv_async().await.unwrap_or_else(|_| {
+                let shelf = Shelf::default();
+                (vec![shelf.clone()], shelf.id)
+            });
+            let _ = weak.update(cx, |store, cx| store.finish_loading(shelves, cx));
         })
         .detach();
         store
@@ -317,17 +452,135 @@ impl ShelfStore {
 
     /// Items added before the file arrived go after the loaded ones; a clear or removal in the
     /// meantime drops the file's items.
-    fn finish_loading(&mut self, mut loaded: Shelf, cx: &mut Context<Self>) {
+    fn finish_loading(
+        &mut self,
+        (mut loaded, selected): (Vec<Shelf>, String),
+        cx: &mut Context<Self>,
+    ) {
         if !self.edited {
-            loaded.add(self.shelf.items.drain(..).map(|i| (i.path, i.is_dir)));
-            self.shelf = loaded;
+            for current in &self.shelves {
+                if let Some(target) = loaded.iter_mut().find(|shelf| shelf.id == current.id) {
+                    target.add(
+                        current
+                            .manual_items
+                            .iter()
+                            .map(|item| (item.path.clone(), item.is_dir)),
+                    );
+                } else if current.id != "default" || current.len() > 0 {
+                    loaded.push(current.clone());
+                }
+            }
+            if loaded.is_empty() {
+                loaded.push(Shelf::default());
+            }
+            self.shelves = loaded;
+            self.selected = if self.shelves.iter().any(|shelf| shelf.id == selected) {
+                selected
+            } else {
+                self.shelves[0].id.clone()
+            };
         }
         self.loaded = true;
         cx.notify();
     }
 
-    pub(crate) const fn shelf(&self) -> &Shelf {
-        &self.shelf
+    pub(crate) fn shelf(&self) -> &Shelf {
+        self.shelves
+            .iter()
+            .find(|shelf| shelf.id == self.selected)
+            .unwrap_or(&self.shelves[0])
+    }
+
+    pub(crate) fn shelves(&self) -> &[Shelf] {
+        &self.shelves
+    }
+
+    pub(crate) fn shelf_by_id(&self, id: &str) -> Option<&Shelf> {
+        self.shelves.iter().find(|shelf| shelf.id == id)
+    }
+
+    pub(crate) fn selected_id(&self) -> &str {
+        &self.selected
+    }
+
+    pub(crate) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.shelf_by_id(id).is_some() && self.selected != id {
+            self.selected = id.to_owned();
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn create(&mut self, cx: &mut Context<Self>) -> String {
+        let id = new_shelf_id();
+        let name = format!("Shelf {}", self.shelves.len() + 1);
+        self.shelves.push(Shelf::named(id.clone(), name));
+        self.selected = id.clone();
+        self.edited = true;
+        self.schedule_save(cx);
+        cx.notify();
+        id
+    }
+
+    pub(crate) fn rename(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
+        if let Some(shelf) = self.shelves.iter_mut().find(|shelf| shelf.id == id)
+            && !name.trim().is_empty()
+            && shelf.name != name.trim()
+        {
+            shelf.name = name.trim().to_owned();
+            self.edited = true;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.shelves.len() <= 1 {
+            return;
+        }
+        let Some(ix) = self.shelves.iter().position(|shelf| shelf.id == id) else {
+            return;
+        };
+        self.shelves.remove(ix);
+        if self.selected == id {
+            self.selected = self.shelves[ix.min(self.shelves.len() - 1)].id.clone();
+        }
+        self.edited = true;
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_smart_rule(
+        &mut self,
+        id: &str,
+        rule: Option<SmartShelfRule>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(shelf) = self.shelves.iter_mut().find(|shelf| shelf.id == id)
+            && shelf.smart_rule != rule
+        {
+            shelf.smart_rule = rule;
+            if shelf.smart_rule.is_none() {
+                shelf.items = shelf.manual_items.clone();
+            }
+            self.edited = true;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn apply_smart_items(
+        &mut self,
+        id: &str,
+        paths: impl IntoIterator<Item = (PathBuf, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(shelf) = self.shelves.iter_mut().find(|shelf| shelf.id == id)
+            && shelf.set_smart_items(paths)
+        {
+            self.schedule_save(cx);
+            cx.notify();
+        }
     }
 
     /// Adds items; returns how many were new.
@@ -336,7 +589,7 @@ impl ShelfStore {
         paths: impl IntoIterator<Item = (PathBuf, bool)>,
         cx: &mut Context<Self>,
     ) -> usize {
-        let added = self.shelf.add(paths);
+        let added = self.shelf_mut().add(paths);
         if added > 0 {
             self.schedule_save(cx);
             cx.notify();
@@ -344,8 +597,26 @@ impl ShelfStore {
         added
     }
 
+    pub(crate) fn add_to(
+        &mut self,
+        id: &str,
+        paths: impl IntoIterator<Item = (PathBuf, bool)>,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let Some(shelf) = self.shelves.iter_mut().find(|shelf| shelf.id == id) else {
+            return 0;
+        };
+        let added = shelf.add(paths);
+        if added > 0 {
+            self.edited = true;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+        added
+    }
+
     pub(crate) fn remove(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if self.shelf.remove(path) {
+        if self.shelf_mut().remove(path) {
             self.edited = true;
             self.schedule_save(cx);
             cx.notify();
@@ -353,8 +624,8 @@ impl ShelfStore {
     }
 
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
-        if !self.shelf.is_empty() {
-            self.shelf.clear();
+        if !self.shelf().is_empty() {
+            self.shelf_mut().clear();
             self.edited = true;
             self.schedule_save(cx);
             cx.notify();
@@ -367,18 +638,22 @@ impl ShelfStore {
         self.moving.extend(
             paths
                 .iter()
-                .filter(|p| self.shelf.contains(p))
+                .filter(|p| self.shelves.iter().any(|shelf| shelf.contains(p)))
                 .map(|p| folder_key(p)),
         );
     }
 
     /// Checks on a background thread which items still exist.
     pub(crate) fn recheck(&mut self, fs: Arc<dyn Fs>, cx: &mut Context<Self>) {
-        if self.shelf.is_empty() {
+        if self.shelves.iter().all(Shelf::is_empty) {
             self.moving.clear();
             return;
         }
-        let paths: Vec<PathBuf> = self.shelf.items.iter().map(|i| i.path.clone()).collect();
+        let paths: Vec<PathBuf> = self
+            .shelves
+            .iter()
+            .flat_map(|shelf| shelf.items.iter().map(|item| item.path.clone()))
+            .collect();
         let (tx, rx) = flume::bounded(1);
         crate::explorer::spawn_thread("shelf-check", move || {
             // The keys are made here too: they are string work, which the UI thread has no need
@@ -406,12 +681,15 @@ impl ShelfStore {
                     .map(|(key, _)| key.as_str())
                     .collect();
                 store.moving.retain(|key| present.contains(key.as_str()));
-                let before = store.shelf.clone();
-                if store.shelf.apply_check(&found, &moving) {
+                let before = store.shelves.clone();
+                let changed = store.shelves.iter_mut().fold(false, |changed, shelf| {
+                    shelf.apply_check(&found, &moving) || changed
+                });
+                if changed {
                     store.edited = true;
                     store.schedule_save(cx);
                 }
-                if store.shelf != before {
+                if store.shelves != before {
                     cx.notify();
                 }
             });
@@ -432,27 +710,48 @@ impl ShelfStore {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let items = self.shelf.items.clone();
+        let shelves = self.shelves.clone();
+        let selected = self.selected.clone();
         let writer = self.writer.get_or_insert_with(|| {
-            let (tx, rx) = flume::unbounded::<Vec<ShelfItem>>();
+            let (tx, rx) = flume::unbounded::<(Vec<Shelf>, String)>();
             crate::explorer::spawn_thread("shelf-save", move || {
-                while let Ok(mut items) = rx.recv() {
+                while let Ok(mut snapshot) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
-                        items = newer;
+                        snapshot = newer;
                     }
-                    if let Err(err) = save(&path, items) {
+                    if let Err(err) = save(&path, snapshot.0, snapshot.1) {
                         log::warn!("{err}");
                     }
                 }
             });
             tx
         });
-        if writer.send(items).is_err() {
+        if writer.send((shelves, selected)).is_err() {
             self.writer = None;
         }
     }
+
+    fn shelf_mut(&mut self) -> &mut Shelf {
+        let ix = self
+            .shelves
+            .iter()
+            .position(|shelf| shelf.id == self.selected)
+            .unwrap_or(0);
+        &mut self.shelves[ix]
+    }
 }
 
+fn new_shelf_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!(
+        "shelf-{time:x}-{:x}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,16 +863,40 @@ mod tests {
         let file = dir.join("shelf.json");
         let mut shelf = Shelf::default();
         shelf.add([(p(r"C:\a b\c.txt"), false), (p(r"\\nas\share\d"), true)]);
-        save(&file, shelf.items().to_vec()).unwrap();
-        assert_eq!(load(&file).unwrap(), shelf);
+        let second = Shelf::named("other".to_owned(), "Other".to_owned());
+        save(&file, vec![shelf.clone(), second], "other".to_owned()).unwrap();
+        let (loaded, selected) = load(&file).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0], shelf);
+        assert_eq!(loaded[1].id, "other");
+        assert_eq!(selected, "other");
         std::fs::write(
             &file,
             br#"{"version":1,"items":[{"path":"C:\\ok"},{"nope":1},{"path":"C:\\ok"}]}"#,
         )
         .unwrap();
-        let loaded = load(&file).unwrap();
+        let (loaded, selected) = load(&file).unwrap();
         assert_eq!(loaded.len(), 1, "bad and repeated items are skipped");
-        assert!(!loaded.items()[0].is_dir);
-        assert!(load(&dir.join("absent.json")).unwrap().is_empty());
+        assert_eq!(selected, "default");
+        assert!(!loaded[0].items()[0].is_dir);
+        assert!(load(&dir.join("absent.json")).unwrap().0[0].is_empty());
+    }
+
+    #[test]
+    fn smart_items_merge_with_manual_items_without_duplicates() {
+        let mut shelf = Shelf::default();
+        shelf.add([(p("/manual.jpg"), false), (p("/duplicate.jpg"), false)]);
+        shelf.set_smart_items([(p("/duplicate.jpg"), false), (p("/smart.jpg"), false)]);
+        let paths: Vec<_> = shelf.items().iter().map(|item| item.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [p("/manual.jpg"), p("/duplicate.jpg"), p("/smart.jpg")]
+        );
+        shelf.set_smart_items([(p("/next.jpg"), false)]);
+        let paths: Vec<_> = shelf.items().iter().map(|item| item.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [p("/manual.jpg"), p("/duplicate.jpg"), p("/next.jpg")]
+        );
     }
 }

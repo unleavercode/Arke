@@ -440,6 +440,12 @@ pub(crate) struct Services {
 pub(crate) enum AppEvent {
     Io(IoEvent),
     Search(SearchResults),
+    ShelfSearch(SearchResults),
+    ShelfListing {
+        id: String,
+        generation: u64,
+        entries: Vec<Entry>,
+    },
     Places(Vec<Place>),
     /// Refreshed disk capacity: (root, (free, total)).
     DiskSpace(Vec<(PathBuf, (u64, u64))>),
@@ -1071,6 +1077,11 @@ pub(crate) struct Explorer {
     dir_service: DirService,
     /// The search below this folder or across the PC (`search.rs` keeps it).
     pub(crate) search: search::Search,
+    shelf_search: SearchService,
+    pub(crate) shelf_id: Option<String>,
+    shelf_name: Option<String>,
+    shelf_searching: Option<(String, Gen)>,
+    shelf_listing_generation: u64,
     pub(crate) model: Option<DirModel>,
     pending: Option<PendingNav>,
     pub(crate) history: History,
@@ -1535,7 +1546,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (events_tx, dir_service, search, event_loop) =
+        let (events_tx, dir_service, search, shelf_search, event_loop) =
             Self::start_services(&services, &start_path, cx);
 
         let path_input = cx.new(|cx| TextInput::new(t!("path.placeholder").to_string(), cx));
@@ -1602,6 +1613,11 @@ impl Explorer {
             events_tx,
             dir_service,
             search: search::Search::new(search),
+            shelf_search,
+            shelf_id: None,
+            shelf_name: None,
+            shelf_searching: None,
+            shelf_listing_generation: 0,
             model: None,
             pending: None,
             history: History::default(),
@@ -1738,7 +1754,13 @@ impl Explorer {
         services: &Services,
         start_path: &Path,
         cx: &mut Context<Self>,
-    ) -> (flume::Sender<AppEvent>, DirService, SearchService, Task<()>) {
+    ) -> (
+        flume::Sender<AppEvent>,
+        DirService,
+        SearchService,
+        SearchService,
+        Task<()>,
+    ) {
         let (events_tx, events_rx) = flume::unbounded::<AppEvent>();
         let io_tx = events_tx.clone();
         let fs = Arc::clone(&services.fs);
@@ -1766,9 +1788,13 @@ impl Explorer {
                     .collect()
             })
             .unwrap_or_default();
-        let video_dimensions: arke_core::search::VideoDimensions = Arc::new(move |path, entry| {
-            crate::media::video_dimensions_with_percentages(path, entry, &frame_percentages)
-        });
+        let frame_percentages = Arc::new(frame_percentages);
+        let dimensions_for = |percentages: Arc<Vec<f64>>| -> arke_core::search::VideoDimensions {
+            Arc::new(move |path, entry| {
+                crate::media::video_dimensions_with_percentages(path, entry, &percentages)
+            })
+        };
+        let video_dimensions = dimensions_for(Arc::clone(&frame_percentages));
         let search = SearchService::with_index_and_video_dimensions(
             Arc::clone(&services.fs),
             Arc::new(move |results| {
@@ -1776,6 +1802,15 @@ impl Explorer {
             }),
             Some(Arc::new(crate::global_search::indexed_tree)),
             Some(video_dimensions),
+        );
+        let shelf_search_tx = events_tx.clone();
+        let shelf_search = SearchService::with_index_and_video_dimensions(
+            Arc::clone(&services.fs),
+            Arc::new(move |results| {
+                let _ = shelf_search_tx.send(AppEvent::ShelfSearch(results));
+            }),
+            Some(Arc::new(crate::global_search::indexed_tree)),
+            Some(dimensions_for(frame_percentages)),
         );
         // Background results are handled in order on this foreground task; awaiting doesn't block
         // the UI thread.
@@ -1800,7 +1835,7 @@ impl Explorer {
             });
         }
 
-        (events_tx, dir_service, search, event_loop)
+        (events_tx, dir_service, search, shelf_search, event_loop)
     }
 
     #[expect(
