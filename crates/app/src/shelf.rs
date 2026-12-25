@@ -40,8 +40,26 @@ pub(crate) struct ShelfItem {
 /// Recursive search rule for a smart shelf.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SmartShelfRule {
-    pub(crate) root: PathBuf,
+    #[serde(default, alias = "root", deserialize_with = "deserialize_roots")]
+    pub(crate) roots: Vec<PathBuf>,
     pub(crate) query: String,
+}
+
+fn deserialize_roots<'de, D>(deserializer: D) -> Result<Vec<PathBuf>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Roots {
+        Many(Vec<PathBuf>),
+        One(PathBuf),
+    }
+
+    Ok(match Roots::deserialize(deserializer)? {
+        Roots::Many(roots) => roots,
+        Roots::One(root) => vec![root],
+    })
 }
 
 /// The items themselves, without GPUI or files.
@@ -98,17 +116,26 @@ impl Shelf {
     /// Adds items in order, skipping ones already there (same path in any case or spelling).
     /// Returns how many were new. Past [`MAX_ITEMS`] the oldest go.
     pub(crate) fn add(&mut self, paths: impl IntoIterator<Item = (PathBuf, bool)>) -> usize {
-        let mut seen: HashSet<String> = self.items.iter().map(|i| folder_key(&i.path)).collect();
+        let mut seen_items: HashSet<String> =
+            self.items.iter().map(|i| folder_key(&i.path)).collect();
+        let mut seen_manual: HashSet<String> = self
+            .manual_items
+            .iter()
+            .map(|i| folder_key(&i.path))
+            .collect();
         let mut added = 0;
         for (path, is_dir) in paths {
-            if seen.insert(folder_key(&path)) {
+            let key = folder_key(&path);
+            if seen_manual.insert(key.clone()) {
                 let item = ShelfItem {
                     path,
                     is_dir,
                     missing: false,
                 };
-                self.manual_items.push(item.clone());
-                self.items.push(item);
+                if seen_items.insert(key) {
+                    self.items.push(item.clone());
+                }
+                self.manual_items.push(item);
                 added += 1;
             }
         }
@@ -535,7 +562,7 @@ impl ShelfStore {
     }
 
     pub(crate) fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.shelves.len() <= 1 {
+        if self.shelves.len() <= 1 || id == "default" {
             return;
         }
         let Some(ix) = self.shelves.iter().position(|shelf| shelf.id == id) else {
@@ -616,7 +643,16 @@ impl ShelfStore {
     }
 
     pub(crate) fn remove(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if self.shelf_mut().remove(path) {
+        self.remove_from(&self.selected.clone(), path, cx);
+    }
+
+    pub(crate) fn remove_from(&mut self, id: &str, path: &Path, cx: &mut Context<Self>) {
+        if self
+            .shelves
+            .iter_mut()
+            .find(|shelf| shelf.id == id)
+            .is_some_and(|shelf| shelf.remove(path))
+        {
             self.edited = true;
             self.schedule_save(cx);
             cx.notify();
@@ -624,8 +660,14 @@ impl ShelfStore {
     }
 
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
-        if !self.shelf().is_empty() {
-            self.shelf_mut().clear();
+        self.clear_from(&self.selected.clone(), cx);
+    }
+
+    pub(crate) fn clear_from(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(shelf) = self.shelves.iter_mut().find(|shelf| shelf.id == id)
+            && !shelf.is_empty()
+        {
+            shelf.clear();
             self.edited = true;
             self.schedule_save(cx);
             cx.notify();
@@ -898,5 +940,26 @@ mod tests {
             paths,
             [p("/manual.jpg"), p("/duplicate.jpg"), p("/next.jpg")]
         );
+    }
+
+    #[test]
+    fn manually_adding_a_smart_match_keeps_it_after_the_rule_changes() {
+        let mut shelf = Shelf::default();
+        shelf.set_smart_items([(p("/movie.mkv"), false)]);
+        assert_eq!(shelf.add([(p("/movie.mkv"), false)]), 1);
+        shelf.set_smart_items([]);
+        assert_eq!(shelf.present(), [p("/movie.mkv")]);
+    }
+
+    #[test]
+    fn smart_rule_reads_legacy_single_root_and_new_multiple_roots() {
+        let legacy: SmartShelfRule =
+            serde_json::from_str(r#"{"root":"C:\\Movies","query":"res:4k"}"#).unwrap();
+        assert_eq!(legacy.roots, [p(r"C:\Movies")]);
+
+        let multiple: SmartShelfRule =
+            serde_json::from_str(r#"{"roots":["C:\\Movies","D:\\Archive"],"query":"res:4k"}"#)
+                .unwrap();
+        assert_eq!(multiple.roots, [p(r"C:\Movies"), p(r"D:\Archive")]);
     }
 }

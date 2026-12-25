@@ -123,8 +123,14 @@ pub(super) const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         A::MoveToTiles(_) => Icon::ViewGrid,
         A::HidePlace(_) | A::HideHomePart(_) => Icon::EyeOff,
         A::RenamePlace(_) | A::RenameFavorite(_) | A::RenameTab(_) => Icon::Rename,
-        A::ShelfToHere { is_move: false } => Icon::Copy,
+        A::ShelfToHere { is_move: false, .. } => Icon::Copy,
         A::ShelfReveal(_) | A::HistoryJump { .. } | A::TimelineStep { .. } => Icon::Folder,
+        A::ShelfOpen(_) => Icon::Open,
+        A::ShelfCreate { smart: true } => Icon::Search,
+        A::ShelfCreate { smart: false } => Icon::Plus,
+        A::ShelfRule(_) => Icon::Search,
+        A::ShelfRename(_) => Icon::Rename,
+        A::ShelfDelete(_) => Icon::Trash,
         A::EjectDrive(_) => Icon::ArrowUp,
         A::FormatDrive(_) => Icon::Drive,
         A::DiskCleanup(_) | A::EmptyRecycleBin => Icon::Trash,
@@ -134,8 +140,8 @@ pub(super) const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         A::ForgetShare(_)
         | A::ForgetRemote(_)
         | A::RemoveRecent(_)
-        | A::ShelfRemove(_)
-        | A::ShelfClear
+        | A::ShelfRemove { .. }
+        | A::ShelfClear(_)
         | A::CloseTab(_)
         | A::CloseSide(_) => Icon::Close,
         A::DuplicateTab(_) => Icon::TabNew,
@@ -144,7 +150,7 @@ pub(super) const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         A::OpenCommandPalette => Icon::Bolt,
         A::TabsToSide => Icon::TabsSide,
         A::ReopenClosedTab | A::RestoreAllRecycled => Icon::Restore,
-        A::ShelfToHere { is_move: true } => Icon::Cut,
+        A::ShelfToHere { is_move: true, .. } => Icon::Cut,
         A::WindowMinimize => Icon::WinMin,
         A::WindowMaximize => Icon::WinMax,
         A::WindowRestore => Icon::WinRestore,
@@ -250,9 +256,14 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         | A::ToggleFollow(_)
         | A::FavoritesAsList(_)
         | A::ShelfToHere { .. }
-        | A::ShelfClear
-        | A::ShelfRemove(_)
+        | A::ShelfClear(_)
+        | A::ShelfRemove { .. }
         | A::ShelfReveal(_)
+        | A::ShelfOpen(_)
+        | A::ShelfCreate { .. }
+        | A::ShelfRule(_)
+        | A::ShelfRename(_)
+        | A::ShelfDelete(_)
         | A::HistoryJump { .. }
         | A::TimelineStep { .. }
         | A::SwitchToTab(_)
@@ -297,7 +308,8 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::OpenFile(_)
         | A::OpenAsFolder(_)
         | A::RevealFile(_)
-        | A::ShelfReveal(_) => 0,
+        | A::ShelfReveal(_)
+        | A::ShelfOpen(_) => 0,
         A::TogglePin(_)
         | A::TogglePinFile(_)
         | A::MoveToList(_)
@@ -339,7 +351,8 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         A::WindowMinimize | A::WindowMaximize | A::WindowRestore | A::WindowClose => 7,
         A::OpenSettings | A::HomeSettings => 8,
         A::ShelfToHere { .. } => 9,
-        A::ShelfClear | A::ShelfRemove(_) => 10,
+        A::ShelfClear(_) | A::ShelfRemove { .. } => 10,
+        A::ShelfCreate { .. } | A::ShelfRule(_) | A::ShelfRename(_) | A::ShelfDelete(_) => 11,
         A::HistoryJump { .. } | A::TimelineStep { .. } => 11,
         A::SetSidebarPeek(_) => 12,
         A::ToggleFollow(_) => 14,

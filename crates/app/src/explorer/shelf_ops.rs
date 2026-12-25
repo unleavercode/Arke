@@ -11,6 +11,15 @@ use rust_i18n::t;
 use super::{AddToShelf, Explorer};
 use crate::shelf::ShelfStore;
 
+pub(super) struct ShelfSearchProgress {
+    id: String,
+    query: String,
+    roots: Vec<PathBuf>,
+    next_root: usize,
+    generation: arke_core::Gen,
+    found: Vec<(PathBuf, bool)>,
+}
+
 impl Explorer {
     /// Opens a shelf as the pane's current location, without passing its items through a
     /// directory listing.
@@ -20,7 +29,9 @@ impl Explorer {
             return;
         };
         if self.shelf_id.as_deref() == Some(&id) {
+            self.reload_shelf_listing(&id, cx);
             self.refresh_smart_shelf(&id, cx);
+            cx.notify();
             return;
         }
         store.update(cx, |store, cx| store.select(&id, cx));
@@ -34,6 +45,7 @@ impl Explorer {
         self.search.mode = false;
         self.shelf_id = Some(id.clone());
         self.shelf_name = Some(shelf.name);
+        self.shelf_search.stop();
         self.shelf_searching = None;
         self.page = None;
         self.pending = None;
@@ -67,20 +79,45 @@ impl Explorer {
             if self
                 .shelf_searching
                 .as_ref()
-                .is_some_and(|(searching_id, _)| searching_id == id)
+                .is_some_and(|progress| progress.id == id)
             {
                 self.shelf_search.stop();
                 self.shelf_searching = None;
             }
             return;
         };
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for root in rule.roots {
+            if !root.as_os_str().is_empty()
+                && !roots
+                    .iter()
+                    .any(|seen| arke_core::path::key(seen) == arke_core::path::key(&root))
+            {
+                roots.push(root);
+            }
+        }
+        self.shelf_search.stop();
+        self.shelf_searching = None;
+        if roots.is_empty() {
+            ShelfStore::global(cx).update(cx, |store, cx| {
+                store.apply_smart_items(id, [], cx);
+            });
+            return;
+        }
         let generation = self.shelf_search.start(
-            rule.root,
+            roots[0].clone(),
             self.display.show_hidden,
             &rule.query,
             crate::platform::sys::clock(),
         );
-        self.shelf_searching = Some((id.to_owned(), generation));
+        self.shelf_searching = Some(ShelfSearchProgress {
+            id: id.to_owned(),
+            query: rule.query,
+            roots,
+            next_root: 0,
+            generation,
+            found: Vec::new(),
+        });
     }
 
     pub(crate) fn shelf_rule_changed(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -102,24 +139,40 @@ impl Explorer {
         results: arke_core::SearchResults,
         cx: &mut Context<Self>,
     ) {
-        let Some((id, generation)) = self.shelf_searching.as_ref() else {
+        let Some(progress) = self.shelf_searching.as_mut() else {
             return;
         };
-        if results.generation != *generation
-            || self.shelf_search.current_gen() != *generation
+        if results.generation != progress.generation
+            || self.shelf_search.current_gen() != progress.generation
             || results.searching
         {
             return;
         }
-        let id = id.clone();
-        let paths = results
-            .hits
-            .iter()
-            .map(|hit| (results.root.join(&*hit.rel), hit.entry.is_dir_like()));
+        progress.found.extend(
+            results
+                .hits
+                .iter()
+                .map(|hit| (results.root.join(&*hit.rel), hit.entry.is_dir_like())),
+        );
+        progress.next_root += 1;
+        if progress.next_root < progress.roots.len() {
+            let root = progress.roots[progress.next_root].clone();
+            let generation = self.shelf_search.start(
+                root,
+                self.display.show_hidden,
+                &progress.query,
+                crate::platform::sys::clock(),
+            );
+            progress.generation = generation;
+            return;
+        }
+        let Some(progress) = self.shelf_searching.take() else {
+            return;
+        };
+        let id = progress.id;
         ShelfStore::global(cx).update(cx, |store, cx| {
-            store.apply_smart_items(&id, paths, cx);
+            store.apply_smart_items(&id, progress.found, cx);
         });
-        self.shelf_searching = None;
         if self.shelf_id.as_deref() == Some(&id) {
             self.reload_shelf_listing(&id, cx);
         }
@@ -221,12 +274,25 @@ impl Explorer {
 
     /// "Copy here" / "Move here": the shelf's items that still exist into the current folder.
     /// Moved items leave the shelf once the move is done; copies stay for the next folder.
+    #[cfg(test)]
     pub(crate) fn shelf_to_here(&mut self, is_move: bool, cx: &mut Context<Self>) {
+        self.shelf_to_here_from("default", is_move, cx);
+    }
+
+    pub(crate) fn shelf_to_here_from(
+        &mut self,
+        shelf_id: &str,
+        is_move: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(dest) = self.current_path().map(PathBuf::from) else {
             return;
         };
         let store = ShelfStore::global(cx);
-        let paths = store.read(cx).shelf().present();
+        let paths = store
+            .read(cx)
+            .shelf_by_id(shelf_id)
+            .map_or_else(Vec::new, |shelf| shelf.present());
         // Items already in this folder stay put; the rest go.
         let paths: Vec<PathBuf> = paths
             .into_iter()
@@ -241,15 +307,6 @@ impl Explorer {
             store.update(cx, |s, _| s.note_moving(&paths));
         }
         self.run_transfer(paths, dest, is_move, cx);
-    }
-
-    /// Items dragged onto the Shelf row.
-    pub(crate) fn add_dropped_to_shelf(
-        &mut self,
-        items: Vec<(PathBuf, bool)>,
-        cx: &mut Context<Self>,
-    ) {
-        self.add_paths_to_shelf(items, cx);
     }
 
     /// Paths dragged from item `ix` (see `drag_paths`) with whether each is a folder. Read from

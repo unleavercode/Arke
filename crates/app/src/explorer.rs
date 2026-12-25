@@ -1080,7 +1080,7 @@ pub(crate) struct Explorer {
     shelf_search: SearchService,
     pub(crate) shelf_id: Option<String>,
     shelf_name: Option<String>,
-    shelf_searching: Option<(String, Gen)>,
+    shelf_searching: Option<shelf_ops::ShelfSearchProgress>,
     shelf_listing_generation: u64,
     pub(crate) model: Option<DirModel>,
     pending: Option<PendingNav>,

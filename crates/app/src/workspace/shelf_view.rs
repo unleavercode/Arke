@@ -28,17 +28,6 @@ use crate::shelf::{ShelfItem, ShelfStore};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 
-/// The empty shelf's tooltip: what it is for, and the key that adds the selection to it when it
-/// has one (it can be changed or cleared in Settings).
-fn shelf_tip(cx: &gpui::App) -> String {
-    let gap = t!("fail.sentence_gap");
-    let tip = t!("shelf.tip");
-    match crate::commands::key_now("add_to_shelf", cx) {
-        Some(shortcut) => format!("{tip}{gap}{}", t!("shelf.tip_key", shortcut = shortcut)),
-        None => format!("{tip}{}", gap.trim_end()),
-    }
-}
-
 /// Icon kind for a shelf item, from what the shelf recorded (no disk access).
 fn item_kind(item: &ShelfItem) -> FileKind {
     if item.is_dir {
@@ -146,11 +135,11 @@ impl Sidebar {
                     .and_then(|view| view.read(cx).current_path().map(Path::to_path_buf))
                     .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
             },
-            |rule| rule.root.to_string_lossy().into_owned(),
+            |rule| join_roots(&rule.roots),
         );
         let query_text = rule.map_or_else(|| "res:4k".to_owned(), |rule| rule.query);
         let root = cx.new(|cx| {
-            let mut input = TextInput::new(t!("shelf.smart_root").into_owned(), cx);
+            let mut input = TextInput::new(t!("shelf.smart_roots").into_owned(), cx);
             input.set_text(root_text, cx);
             input
         });
@@ -197,13 +186,13 @@ impl Sidebar {
             return;
         };
         let id = editor.id.clone();
-        let root = editor.root.read(cx).committed_text();
+        let roots = parse_roots(&editor.root.read(cx).committed_text());
         let query = editor.query.read(cx).committed_text();
-        if root.trim().is_empty() || query.trim().is_empty() {
+        if roots.is_empty() || query.trim().is_empty() {
             return;
         }
         let rule = crate::shelf::SmartShelfRule {
-            root: PathBuf::from(root.trim()),
+            roots,
             query: query.trim().to_owned(),
         };
         ShelfStore::global(cx).update(cx, |store, cx| {
@@ -227,6 +216,26 @@ impl Sidebar {
         self.shelf_rule_editor = None;
         cx.notify();
     }
+
+    fn shelf_is_open(&self, id: &str) -> bool {
+        if id == "default" {
+            self.shelf_open
+        } else {
+            self.shelf_open_custom.contains(id)
+        }
+    }
+
+    fn set_shelf_open(&mut self, id: &str, open: bool, cx: &mut Context<Self>) {
+        if id == "default" {
+            self.shelf_open = open;
+        } else if open {
+            self.shelf_open_custom.insert(id.to_owned());
+        } else {
+            self.shelf_open_custom.remove(id);
+        }
+        self.shelf_cue.fire();
+        cx.notify();
+    }
 }
 
 impl Workspace {
@@ -248,29 +257,85 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match action {
-            SidebarAction::ShelfToHere { is_move } => {
+            SidebarAction::ShelfToHere { shelf_id, is_move } => {
                 if self.shelf_destination(cx).is_none() {
                     return;
                 }
                 let is_move = *is_move;
                 self.active_view()
-                    .update(cx, |e, cx| e.shelf_to_here(is_move, cx));
+                    .update(cx, |e, cx| e.shelf_to_here_from(shelf_id, is_move, cx));
             }
-            SidebarAction::ShelfClear => {
-                ShelfStore::global(cx).update(cx, ShelfStore::clear);
+            SidebarAction::ShelfClear(id) => {
+                ShelfStore::global(cx).update(cx, |store, cx| store.clear_from(id, cx));
             }
-            SidebarAction::ShelfRemove(path) => {
-                ShelfStore::global(cx).update(cx, |s, cx| s.remove(path, cx));
+            SidebarAction::ShelfRemove { shelf_id, path } => {
+                ShelfStore::global(cx).update(cx, |store, cx| {
+                    store.remove_from(shelf_id, path, cx);
+                });
             }
             SidebarAction::ShelfReveal(path) => self.reveal_from_shelf(path.clone(), window, cx),
+            SidebarAction::ShelfOpen(id) => self.open_shelf_in_main(id, window, cx),
+            SidebarAction::ShelfCreate { smart } => self.create_shelf(*smart, window, cx),
+            SidebarAction::ShelfRule(id) => {
+                self.select_shelf(id, cx);
+                self.sidebar.update(cx, |sidebar, cx| {
+                    sidebar.set_shelf_open(id, true, cx);
+                    sidebar.toggle_shelf_rule_editor(id.clone(), window, cx);
+                });
+            }
+            SidebarAction::ShelfRename(id) => {
+                let name = ShelfStore::global(cx)
+                    .read(cx)
+                    .shelf_by_id(id)
+                    .map_or_else(String::new, |shelf| shelf.name.clone());
+                self.sidebar.update(cx, |sidebar, cx| {
+                    sidebar.start_shelf_rename(id.clone(), name, window, cx);
+                });
+            }
+            SidebarAction::ShelfDelete(id) => self.delete_shelf(id, window, cx),
             _ => {}
         }
+    }
+
+    fn open_shelf_in_main(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        self.active_view().update(cx, |explorer, cx| {
+            explorer.open_shelf(id, arke_core::NavKind::New, cx);
+        });
+        self.focus_active(window, cx);
+    }
+
+    fn create_shelf(&mut self, smart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let id = ShelfStore::global(cx).update(cx, |store, cx| store.create(cx));
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_shelf_open(&id, true, cx);
+            if smart {
+                sidebar.toggle_shelf_rule_editor(id, window, cx);
+            }
+        });
     }
 
     fn delete_shelf(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let was_open = self.active_view().read(cx).shelf_id.as_deref() == Some(id);
         let store = ShelfStore::global(cx);
         store.update(cx, |store, cx| store.delete(id, cx));
+        self.sidebar.update(cx, |sidebar, _| {
+            sidebar.shelf_open_custom.remove(id);
+            if sidebar
+                .shelf_rename
+                .as_ref()
+                .is_some_and(|rename| rename.id == id)
+            {
+                sidebar.shelf_rename = None;
+            }
+            if sidebar
+                .shelf_rule_editor
+                .as_ref()
+                .is_some_and(|editor| editor.id == id)
+            {
+                sidebar.shelf_rule_editor = None;
+            }
+        });
         if was_open {
             let next = store.read(cx).selected_id().to_owned();
             self.active_view().update(cx, |explorer, cx| {
@@ -293,23 +358,50 @@ impl Workspace {
             .update(cx, |explorer, cx| explorer.shelf_items_changed(id, cx));
     }
 
-    pub(super) fn shelf_root_dropped(&mut self, id: &str, path: PathBuf, cx: &mut Context<Self>) {
-        let query = self
+    pub(super) fn shelf_roots_dropped(
+        &mut self,
+        id: &str,
+        dropped: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = self
             .sidebar
             .read(cx)
             .shelf_rule_editor
             .as_ref()
             .filter(|editor| editor.id == id)
-            .map(|editor| editor.query.read(cx).committed_text())
+            .map(|editor| {
+                (
+                    parse_roots(&editor.root.read(cx).committed_text()),
+                    editor.query.read(cx).committed_text(),
+                )
+            })
             .or_else(|| {
                 ShelfStore::global(cx)
                     .read(cx)
                     .shelf_by_id(id)
-                    .and_then(|shelf| shelf.smart_rule.as_ref().map(|rule| rule.query.clone()))
+                    .and_then(|shelf| {
+                        shelf
+                            .smart_rule
+                            .as_ref()
+                            .map(|rule| (rule.roots.clone(), rule.query.clone()))
+                    })
             })
-            .unwrap_or_else(|| "res:4k".to_owned());
-        let root_text = path.to_string_lossy().into_owned();
-        let rule = crate::shelf::SmartShelfRule { root: path, query };
+            .unwrap_or_else(|| (Vec::new(), "res:4k".to_owned()));
+        let mut roots = existing.0;
+        for path in dropped {
+            if !roots
+                .iter()
+                .any(|root| arke_core::path::key(root) == arke_core::path::key(&path))
+            {
+                roots.push(path);
+            }
+        }
+        let root_text = join_roots(&roots);
+        let rule = crate::shelf::SmartShelfRule {
+            roots,
+            query: existing.1,
+        };
         ShelfStore::global(cx).update(cx, |store, cx| {
             store.set_smart_rule(id, Some(rule), cx);
         });
@@ -349,56 +441,64 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
-    /// Shows or hides the items; opening rechecks which ones still exist.
+    /// Shows or hides the built-in shelf; opening rechecks which items still exist.
     pub(super) fn toggle_shelf(&mut self, cx: &mut Context<Self>) {
-        self.sidebar.update(cx, |s, _| {
-            s.shelf_open = !s.shelf_open;
-            s.shelf_cue.fire();
+        self.toggle_shelf_named("default", cx);
+    }
+
+    fn toggle_shelf_named(&mut self, id: &str, cx: &mut Context<Self>) {
+        let open = !self.sidebar.read(cx).shelf_is_open(id);
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_shelf_open(id, open, cx);
         });
-        if self.sidebar.read(cx).shelf_open {
+        if open {
             let fs = Arc::clone(&self.services.fs);
-            ShelfStore::global(cx).update(cx, |s, cx| s.recheck(fs, cx));
+            ShelfStore::global(cx).update(cx, |store, cx| store.recheck(fs, cx));
         }
         cx.notify();
     }
 
-    fn shelf_menu(&self, cx: &gpui::App) -> Vec<(SharedString, SidebarAction)> {
-        let store = ShelfStore::global_ref(cx);
-        let any = store.is_some_and(|s| !s.shelf().present().is_empty());
-        let mut items = Vec::new();
-        if any && self.shelf_destination(cx).is_some() {
-            items.push((
-                t!("shelf.copy_here").into_owned().into(),
-                SidebarAction::ShelfToHere { is_move: false },
-            ));
-            items.push((
-                t!("shelf.move_here").into_owned().into(),
-                SidebarAction::ShelfToHere { is_move: true },
-            ));
-        }
-        if store.is_some_and(|s| !s.shelf().is_empty()) {
-            items.push((
-                t!("shelf.clear").into_owned().into(),
-                SidebarAction::ShelfClear,
-            ));
+    fn select_shelf(&mut self, id: &str, cx: &mut Context<Self>) {
+        ShelfStore::global(cx).update(cx, |store, cx| store.select(id, cx));
+    }
+
+    fn shelf_menu(&self, shelf: &crate::shelf::Shelf) -> Vec<(SharedString, SidebarAction)> {
+        let id = shelf.id.clone();
+        let mut items = vec![
+            (
+                t!("shelf.open_main").into_owned().into(),
+                SidebarAction::ShelfOpen(id.clone()),
+            ),
+            (
+                t!("shelf.add").into_owned().into(),
+                SidebarAction::ShelfCreate { smart: false },
+            ),
+            (
+                t!("shelf.new_smart").into_owned().into(),
+                SidebarAction::ShelfCreate { smart: true },
+            ),
+            (
+                if shelf.smart_rule.is_some() {
+                    t!("shelf.edit_smart").into_owned().into()
+                } else {
+                    t!("shelf.set_smart").into_owned().into()
+                },
+                SidebarAction::ShelfRule(id.clone()),
+            ),
+        ];
+        if id != "default" {
+            items.extend([
+                (
+                    t!("shelf.rename").into_owned().into(),
+                    SidebarAction::ShelfRename(id.clone()),
+                ),
+                (
+                    t!("shelf.delete").into_owned().into(),
+                    SidebarAction::ShelfDelete(id),
+                ),
+            ]);
         }
         items
-    }
-
-    /// Files dropped on the Shelf row: add them and say so on the active tab.
-    pub(super) fn add_to_shelf_from_drop(
-        &mut self,
-        items: Vec<(PathBuf, bool)>,
-        cx: &mut Context<Self>,
-    ) {
-        let unknown = items.iter().any(|(_, is_dir)| !is_dir);
-        self.active_view()
-            .update(cx, |e, cx| e.add_dropped_to_shelf(items, cx));
-        if unknown {
-            let fs = Arc::clone(&self.services.fs);
-            ShelfStore::global(cx).update(cx, |s, cx| s.recheck(fs, cx));
-        }
-        cx.notify();
     }
 }
 
@@ -426,20 +526,32 @@ impl Sidebar {
         reason = "The row is one element chain (look, drop target, drag source, menu); split up it reads worse"
     )]
     pub(super) fn render_shelf(&self, indent: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let store = ShelfStore::global(cx);
-        let shelf_state = store.read(cx);
-        let held = shelf_state.shelf().clone();
-        let shelves = shelf_state.shelves().to_vec();
-        let selected_id = shelf_state.selected_id().to_owned();
-        let selected_has_rule = held.smart_rule.is_some();
-        let present: Vec<PathBuf> = held.present();
-        let open = self.shelf_open;
         let Some(source) = self.props.view.as_ref().map(gpui::Entity::downgrade) else {
             return Vec::new();
         };
-        // Just clicked: the chevron turns and, opening, the items drop in, as in a section.
-        let cue = self.shelf_cue;
-        let turning = cue.live_at(std::time::Instant::now()).then(|| cue.serial());
+        let shelves = ShelfStore::global(cx).read(cx).shelves().to_vec();
+        shelves
+            .iter()
+            .flat_map(|shelf| self.render_shelf_section(shelf, indent, &source, cx))
+            .collect()
+    }
+
+    fn render_shelf_section(
+        &self,
+        shelf: &crate::shelf::Shelf,
+        indent: bool,
+        source: &gpui::WeakEntity<crate::explorer::Explorer>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let id = shelf.id.clone();
+        let open = self.shelf_is_open(&id);
+        let active = self
+            .props
+            .view
+            .as_ref()
+            .is_some_and(|view| view.read(cx).shelf_id.as_deref() == Some(&id));
+        let group: SharedString = format!("shelf-section-{id}").into();
+        let turning = self.shelf_cue.live_at(std::time::Instant::now());
         let turn = move |t: f32| {
             gpui::Transformation::rotate(gpui::percentage(if open {
                 0.25 * t
@@ -447,34 +559,36 @@ impl Sidebar {
                 0.25 * (1. - t)
             }))
         };
-        let glyph = svg()
+        let chevron = svg()
             .path(Icon::ChevronRight.path())
             .size(theme::icon_sm())
             .text_color(theme::text_subtle());
-        let glyph = match turning {
-            Some(serial) => glyph
+        let chevron = if turning {
+            chevron
                 .with_animation(
-                    ("shelf-chev", serial),
+                    ("shelf-chev", self.shelf_cue.serial()),
                     crate::motion::fast(),
-                    move |s, t| s.with_transformation(turn(t)),
+                    move |style, t| style.with_transformation(turn(t)),
                 )
-                .into_any_element(),
-            None => glyph.with_transformation(turn(1.)).into_any_element(),
-        };
-        let (lead, trail) = if indent {
-            (Some(glyph), None)
+                .into_any_element()
         } else {
-            (None, Some(glyph))
+            chevron.with_transformation(turn(1.)).into_any_element()
         };
+        let mark_default = id == "default";
+        let shelf_for_menu = shelf.clone();
+        let row_id = id.clone();
         let mut header = div()
-            .id("shelf-row")
-            .debug_selector(|| "shelf-row".to_owned())
-            .a11y(gpui::Role::Button, t!("shelf.title"))
-            .a11y_open_close(open, self.workspace.clone(), |this: &mut Workspace, _, cx| {
-                this.toggle_shelf(cx);
-            })
-            // Where the layout editor finds the Shelf (`layout/marks.rs`).
-            .map(|d| {
+            .id(format!("shelf-row-{id}"))
+            .debug_selector(|| format!("shelf-row-{row_id}"))
+            .a11y(gpui::Role::Button, shelf.name.clone())
+            .a11y_open_close(
+                open,
+                self.workspace.clone(),
+                move |workspace: &mut Workspace, _, cx| {
+                    workspace.toggle_shelf_named(&row_id, cx);
+                },
+            )
+            .when(mark_default, |d| {
                 use crate::layout::marks::{Mark, mark};
                 mark(d, Mark::Item(crate::layout::Item::Shelf))
             })
@@ -483,99 +597,103 @@ impl Sidebar {
             .flex()
             .flex_none()
             .items_center()
-            .group("shelf-row")
+            .group(group.clone())
             .gap(theme::s_4())
-            // A section of its own has its icon where the other top-level rows have theirs
-            // (Home, the headings: the row's 8 px); under the favorites it keeps the tree's
-            // chevron box before the icon, so the icon lines up with the favorites' (#1028).
             .pl(if indent { theme::s_4() } else { theme::s_8() })
-            .pr(theme::s_8())
+            .pr(theme::s_4())
             .rounded(theme::r_8())
             .cursor_pointer()
-            .hover(|s| s.bg(theme::wash()))
-            .children(lead.map(|glyph| {
-                div()
-                    .size(theme::s_20())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .child(glyph)
-            }))
+            .when(active, |d| d.bg(theme::selection()))
+            .when(!active, |d| d.hover(|style| style.bg(theme::wash())))
+            .child(div().size(theme::s_20()).flex_none().child(chevron))
             .child(
                 svg()
-                    .debug_selector(|| "shelf-icon".to_owned())
-                    .path(Icon::Shelf.path())
+                    .path(
+                        if shelf.smart_rule.is_some() {
+                            Icon::Search
+                        } else {
+                            Icon::Shelf
+                        }
+                        .path(),
+                    )
                     .size(theme::icon())
                     .flex_none()
                     .text_color(theme::text_muted()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .pl(theme::s_4())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(t!("shelf.title").into_owned()),
-                    )
-                    // The chevron follows the name, as on a heading: seen on hover, and always
-                    // while the shelf is closed.
-                    .children(trail.map(|glyph| {
-                        div()
-                            .h(theme::h_row_side())
-                            .ml(theme::s_4())
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .when(open, |d| {
-                                d.invisible().group_hover("shelf-row", gpui::Styled::visible)
-                            })
-                            .child(glyph)
-                    })),
-            )
-            .when(!held.is_empty(), |d| {
-                d.child(
+            );
+        let rename_input = self
+            .shelf_rename
+            .as_ref()
+            .filter(|rename| rename.id == id)
+            .map(|rename| rename.input.clone());
+        let editing_name = rename_input.is_some();
+        header = header.child(
+            div().flex_1().min_w_0().pl(theme::s_4()).child(
+                div().flex_1().min_w_0().child(
                     div()
-                        .flex_none()
-                        .text_size(theme::fs_12())
-                        .text_color(theme::text_subtle())
-                        .child(arke_core::format::format_count(held.len())),
-                )
-            })
-            // Explains itself until it's in use.
-            .when(held.is_empty(), |d| {
-                d.tooltip(crate::workspace::tooltip(shelf_tip(cx)))
-            })
-            .on_click(self.on_window(|this, _: &ClickEvent, _, cx| this.toggle_shelf(cx)))
+                        .when_some(rename_input, |d, input| d.child(input))
+                        .when(!editing_name, |d| d.child(shelf.name.clone())),
+                ),
+            ),
+        );
+        header = header.child(
+            div()
+                .flex_none()
+                .text_size(theme::fs_12())
+                .text_color(theme::text_subtle())
+                .child(arke_core::format::format_count(shelf.len())),
+        );
+        let open_id = id.clone();
+        let open_button = crate::components::IconButton::new(
+            format!("shelf-open-{id}"),
+            Icon::Open,
+            t!("shelf.open_main"),
+        )
+        .size(crate::components::IconButtonSize::Small)
+        .into_div()
+        .invisible()
+        .group_hover(group.clone(), gpui::Styled::visible)
+        .tooltip(crate::workspace::tooltip(
+            t!("shelf.open_main").into_owned(),
+        ))
+        .on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.open_shelf_in_main(&open_id, window, cx);
+        }));
+        header = header.child(open_button);
+        let toggle_id = id.clone();
+        let double_click_id = id.clone();
+        header = header
+            .on_click(self.on_window(move |this, event: &ClickEvent, window, cx| {
+                if event.click_count() > 1 {
+                    this.open_shelf_in_main(&double_click_id, window, cx);
+                    return;
+                }
+                this.select_shelf(&toggle_id, cx);
+                this.toggle_shelf_named(&toggle_id, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Right,
-                self.on_window(move |this, e: &MouseDownEvent, _, cx| {
-                    // Its own actions, then Hide and the sections to show again (#323).
-                    let mut items = this.shelf_menu(cx);
-                    items.extend(section_menu(SidebarSection::Shelf, cx));
-                    this.open_sidebar_menu(e.position, items, cx);
+                self.on_window(move |this, event: &MouseDownEvent, _, cx| {
+                    let mut items = this.shelf_menu(&shelf_for_menu);
+                    if mark_default {
+                        items.extend(section_menu(SidebarSection::Shelf, cx));
+                    }
+                    this.open_sidebar_menu(event.position, items, cx);
                 }),
             )
-            // Files dropped here join the shelf; nothing is copied or moved.
-            .drop_target(Workspace::shelf_drop_place(
-                "shelf-row",
+            .drop_target(Workspace::named_shelf_drop_place(
+                &shelf.id,
                 self.workspace.clone(),
             ));
-        // The whole shelf drags out from its row.
-        if !present.is_empty() {
+        if shelf.len() > 0 {
             let dragged = DraggedFiles::from_shelf(
                 source.clone(),
                 ShelfDrag {
-                    kind: match held.items() {
+                    kind: match shelf.items() {
                         [one] => item_kind(one),
                         _ => FileKind::Other,
                     },
-                    paths: Arc::new(present),
+                    paths: Arc::new(shelf.present()),
                 },
             );
             header = header.on_drag(dragged, |dragged, grab, _, cx| {
@@ -583,226 +701,54 @@ impl Sidebar {
                 cx.new(|_| preview)
             });
         }
-        let mut out = vec![header.into_any_element()];
+        let mut output = vec![header.into_any_element()];
         if !open {
-            return out;
+            return output;
         }
-        out.push(
-            self.shelf_selector_bar(&shelves, &selected_id, selected_has_rule, cx)
-                .into_any_element(),
-        );
+        let mut body = div()
+            .id(format!("shelf-body-{id}"))
+            .flex()
+            .flex_col()
+            .drop_target(Workspace::named_shelf_drop_place(
+                &id,
+                self.workspace.clone(),
+            ));
         if let Some(editor) = self
             .shelf_rule_editor
             .as_ref()
-            .filter(|editor| editor.id == selected_id)
+            .filter(|editor| editor.id == id)
         {
-            out.push(self.shelf_rule_editor(editor, cx));
+            body = body.child(self.shelf_rule_editor(editor, cx));
         }
-        let mut rows = Vec::new();
-        if held.is_empty() {
-            rows.push(
+        if shelf.is_empty() {
+            body = body.child(
                 div()
                     .h(theme::h_row_side())
                     .flex()
-                    .flex_none()
                     .items_center()
-                    .pl(theme::s_4() + theme::s_20() + theme::s_4())
+                    .pl(item_indent())
                     .pr(theme::s_8())
                     .text_size(theme::fs_12())
                     .text_color(theme::text_subtle())
-                    .child(t!("shelf.empty").into_owned())
-                    .into_any_element(),
+                    .child(t!("shelf.empty").into_owned()),
             );
         } else {
-            for (ix, item) in held.items().iter().enumerate() {
-                rows.push(self.shelf_item_row(ix, item, &source));
+            for (ix, item) in shelf.items().iter().enumerate() {
+                body = body.child(self.shelf_item_row(&id, ix, item, source));
             }
-            rows.push(self.shelf_actions(&held, cx));
+            body = body.child(self.shelf_actions(shelf, cx));
         }
-        match self.cue_progress(&self.shelf_cue) {
-            Some(t) => out.extend(crate::motion::drop_in(rows, t)),
-            None => out.extend(rows),
-        }
-        out
-    }
-
-    fn shelf_selector_bar(
-        &self,
-        shelves: &[crate::shelf::Shelf],
-        active_id: &str,
-        smart_rule: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let store = ShelfStore::global(cx);
-        let workspace = self.workspace.clone();
-        let sidebar = cx.entity().downgrade();
-        let mut tabs = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(theme::s_2())
-            .overflow_hidden();
-        for (ix, shelf) in shelves.iter().enumerate() {
-            let id = shelf.id.clone();
-            let selected = id == active_id;
-            let label = shelf.name.clone();
-            let input = self
-                .shelf_rename
-                .as_ref()
-                .filter(|rename| rename.id == id)
-                .map(|rename| rename.input.clone());
-            let editing = input.is_some();
-            let tab_store = store.clone();
-            tabs = tabs.child(
-                div()
-                    .id(("shelf-tab", ix))
-                    .h(theme::h_ctl_sm())
-                    .min_w_0()
-                    .px(theme::s_4())
-                    .flex()
-                    .items_center()
-                    .rounded(theme::r_4())
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(theme::wash()))
-                    .hover(|d| d.bg(theme::wash()))
-                    .child(
-                        div().min_w_0().truncate().text_size(theme::fs_11()).child(
-                            div()
-                                .when_some(input, |div, input| div.child(input))
-                                .when(!editing, |div| div.child(label)),
-                        ),
-                    )
-                    .drop_target(Workspace::named_shelf_drop_place(&id, workspace.clone()))
-                    .on_click(move |_, _, cx| {
-                        tab_store.update(cx, |store, cx| store.select(&id, cx));
-                    }),
-            );
-        }
-        let add_store = store.clone();
-        let add = div()
-            .id("shelf-add")
-            .h(theme::h_ctl_sm())
-            .min_w(theme::s_24())
-            .px(theme::s_4())
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(theme::r_4())
-            .cursor_pointer()
-            .hover(|d| d.bg(theme::wash()))
-            .text_size(theme::fs_12())
-            .child("+")
-            .tooltip(crate::workspace::tooltip(t!("shelf.add").into_owned()))
-            .on_click(move |_, _, cx| {
-                add_store.update(cx, |store, cx| {
-                    store.create(cx);
-                });
-            });
-        let active = shelves.iter().find(|shelf| shelf.id == active_id);
-        let name = active.map_or_else(String::new, |shelf| shelf.name.clone());
-        let rename_sidebar = sidebar.clone();
-        let rename_id = active_id.to_owned();
-        let rename_name = name.clone();
-        let rename = div()
-            .id("shelf-rename")
-            .h(theme::h_ctl_sm())
-            .px(theme::s_4())
-            .flex()
-            .items_center()
-            .rounded(theme::r_4())
-            .cursor_pointer()
-            .hover(|d| d.bg(theme::wash()))
-            .text_size(theme::fs_11())
-            .child(t!("shelf.rename").into_owned())
-            .on_click(move |_, window, cx| {
-                let id = rename_id.clone();
-                let name = rename_name.clone();
-                let _ = rename_sidebar.update(cx, |sidebar, cx| {
-                    sidebar.start_shelf_rename(id, name, window, cx);
-                });
-            });
-        let remove_workspace = workspace.clone();
-        let remove_id = active_id.to_owned();
-        let remove = div()
-            .id("shelf-delete")
-            .h(theme::h_ctl_sm())
-            .px(theme::s_4())
-            .flex()
-            .items_center()
-            .rounded(theme::r_4())
-            .cursor_pointer()
-            .hover(|d| d.bg(theme::wash()))
-            .when(shelves.len() == 1, |d| d.opacity(0.45).cursor_default())
-            .text_size(theme::fs_11())
-            .child(t!("shelf.delete").into_owned())
-            .when(shelves.len() > 1, |d| {
-                d.on_click(move |_, window, cx| {
-                    let id = remove_id.clone();
-                    let _ = remove_workspace.update(cx, |workspace, cx| {
-                        workspace.delete_shelf(&id, window, cx);
-                    });
-                })
-            });
-        let open_workspace = workspace.clone();
-        let open_id = active_id.to_owned();
-        let open = div()
-            .id("shelf-open-in-explorer")
-            .h(theme::h_ctl_sm())
-            .px(theme::s_4())
-            .flex()
-            .items_center()
-            .rounded(theme::r_4())
-            .cursor_pointer()
-            .hover(|d| d.bg(theme::wash()))
-            .text_size(theme::fs_11())
-            .child(t!("shelf.open_explorer").into_owned())
-            .on_click(move |_, _, cx| {
-                let id = open_id.clone();
-                let _ = open_workspace.update(cx, |workspace, cx| {
-                    workspace.active_view().update(cx, |explorer, cx| {
-                        explorer.open_shelf(id, arke_core::NavKind::New, cx);
-                    });
-                });
-            });
-        let rule_sidebar = sidebar.clone();
-        let rule_id = active_id.to_owned();
-        let smart = div()
-            .id("shelf-smart-search")
-            .h(theme::h_ctl_sm())
-            .px(theme::s_4())
-            .flex()
-            .items_center()
-            .rounded(theme::r_4())
-            .cursor_pointer()
-            .when(smart_rule, |d| d.bg(theme::wash()))
-            .hover(|d| d.bg(theme::wash()))
-            .text_size(theme::fs_11())
-            .child(t!("shelf.smart_rule").into_owned())
-            .on_click(move |_, window, cx| {
-                let id = rule_id.clone();
-                let _ = rule_sidebar.update(cx, |sidebar, cx| {
-                    sidebar.toggle_shelf_rule_editor(id, window, cx);
-                });
-            });
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(theme::s_2())
-            .pl(item_indent())
-            .pr(theme::s_4())
-            .children([tabs.into_any_element(), add.into_any_element()])
-            .child(rename)
-            .child(remove)
-            .child(open)
-            .child(smart)
-            .into_any_element()
+        output.push(body.into_any_element());
+        output
     }
 
     fn shelf_rule_editor(&self, editor: &ShelfRuleEditor, cx: &mut Context<Self>) -> AnyElement {
         let workspace = self.workspace.clone();
         let id = editor.id.clone();
+        let has_rule = ShelfStore::global(cx)
+            .read(cx)
+            .shelf_by_id(&id)
+            .is_some_and(|shelf| shelf.smart_rule.is_some());
         let root_drop = div()
             .h(theme::h_ctl())
             .flex_1()
@@ -811,7 +757,7 @@ impl Sidebar {
             .drop_target(Workspace::shelf_root_drop_place(&id, workspace.clone()));
         let refresh_sidebar = cx.entity().downgrade();
         let refresh = div()
-            .id("shelf-refresh")
+            .id(format!("shelf-apply-{id}"))
             .h(theme::h_ctl_sm())
             .px(theme::s_4())
             .flex()
@@ -820,7 +766,7 @@ impl Sidebar {
             .cursor_pointer()
             .hover(|d| d.bg(theme::wash()))
             .text_size(theme::fs_11())
-            .child(t!("shelf.refresh").into_owned())
+            .child(t!("shelf.apply").into_owned())
             .on_click(move |_, window, cx| {
                 let _ = refresh_sidebar.update(cx, |sidebar, cx| {
                     sidebar.commit_shelf_rule(window, cx);
@@ -829,28 +775,30 @@ impl Sidebar {
         let disable_workspace = workspace;
         let disable_sidebar = cx.entity().downgrade();
         let disable_id = editor.id.clone();
-        let disable = div()
-            .id("shelf-disable-rule")
-            .h(theme::h_ctl_sm())
-            .px(theme::s_4())
-            .flex()
-            .items_center()
-            .rounded(theme::r_4())
-            .cursor_pointer()
-            .hover(|d| d.bg(theme::wash()))
-            .text_size(theme::fs_11())
-            .child(t!("shelf.disable_rule").into_owned())
-            .on_click(move |_, _, cx| {
-                let id = disable_id.clone();
-                let _ = disable_sidebar.update(cx, |sidebar, cx| {
-                    sidebar.disable_shelf_rule(&id, cx);
-                });
-                let _ = disable_workspace.update(cx, |workspace, cx| {
-                    workspace
-                        .active_view()
-                        .update(cx, |explorer, cx| explorer.shelf_rule_changed(&id, cx));
-                });
-            });
+        let disable = has_rule.then(|| {
+            div()
+                .id(format!("shelf-disable-rule-{id}"))
+                .h(theme::h_ctl_sm())
+                .px(theme::s_4())
+                .flex()
+                .items_center()
+                .rounded(theme::r_4())
+                .cursor_pointer()
+                .hover(|d| d.bg(theme::wash()))
+                .text_size(theme::fs_11())
+                .child(t!("shelf.disable_rule").into_owned())
+                .on_click(move |_, _, cx| {
+                    let id = disable_id.clone();
+                    let _ = disable_sidebar.update(cx, |sidebar, cx| {
+                        sidebar.disable_shelf_rule(&id, cx);
+                    });
+                    let _ = disable_workspace.update(cx, |workspace, cx| {
+                        workspace
+                            .active_view()
+                            .update(cx, |explorer, cx| explorer.shelf_rule_changed(&id, cx));
+                    });
+                })
+        });
         div()
             .flex()
             .flex_none()
@@ -860,7 +808,13 @@ impl Sidebar {
             .pr(theme::s_4())
             .child(root_drop)
             .child(div().h(theme::h_ctl()).child(editor.query.clone()))
-            .child(div().flex().gap(theme::s_2()).child(refresh).child(disable))
+            .child(
+                div()
+                    .flex()
+                    .gap(theme::s_2())
+                    .child(refresh)
+                    .children(disable),
+            )
             .into_any_element()
     }
 
@@ -870,6 +824,7 @@ impl Sidebar {
     )]
     fn shelf_item_row(
         &self,
+        shelf_id: &str,
         ix: usize,
         item: &ShelfItem,
         source: &gpui::WeakEntity<crate::explorer::Explorer>,
@@ -893,14 +848,18 @@ impl Sidebar {
             ),
             (
                 t!("shelf.remove").into_owned().into(),
-                SidebarAction::ShelfRemove(path.clone()),
+                SidebarAction::ShelfRemove {
+                    shelf_id: shelf_id.to_owned(),
+                    path: path.clone(),
+                },
             ),
         ];
         let remove = path.clone();
+        let remove_shelf = shelf_id.to_owned();
         let reveal = path.clone();
         let spoken = (name.clone(), folder, missing);
         let row = div()
-            .id(("shelf-item", ix))
+            .id(format!("shelf-item-{shelf_id}-{ix}"))
             .a11y_lazy(gpui::Role::ListItem, move || {
                 let (name, folder, missing) = &spoken;
                 let state = if *missing {
@@ -966,7 +925,7 @@ impl Sidebar {
             )
             .child(
                 crate::components::IconButton::new(
-                    ("shelf-remove", ix),
+                    format!("shelf-remove-{shelf_id}-{ix}"),
                     Icon::Close,
                     t!("shelf.remove"),
                 )
@@ -977,7 +936,8 @@ impl Sidebar {
                 .tooltip(crate::workspace::tooltip(t!("shelf.remove").into_owned()))
                 .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                     cx.stop_propagation();
-                    ShelfStore::global(cx).update(cx, |s, cx| s.remove(&remove, cx));
+                    ShelfStore::global(cx)
+                        .update(cx, |store, cx| store.remove_from(&remove_shelf, &remove, cx));
                 }),
             )
             .tooltip(crate::workspace::tooltip(tip))
@@ -1012,10 +972,11 @@ impl Sidebar {
     /// a little apart.
     fn shelf_actions(&self, held: &crate::shelf::Shelf, cx: &App) -> AnyElement {
         use crate::components::{Button, ButtonVariant, IconButton, IconButtonSize};
+        let shelf_id = held.id.clone();
         let target = self.shelf_destination(cx);
         let can = target.is_some() && !held.present().is_empty();
         let here = target.as_deref().map(file_name);
-        let button = |id: &'static str, icon: Icon, label: String, tip: Option<String>| {
+        let button = |id: String, icon: Icon, label: String, tip: Option<String>| {
             Button::new(id, label)
                 .icon(icon)
                 .variant(ButtonVariant::Subtle)
@@ -1039,15 +1000,19 @@ impl Sidebar {
             .pb(theme::s_4())
             .child(
                 button(
-                    "shelf-copy-here",
+                    format!("shelf-copy-here-{shelf_id}"),
                     Icon::Copy,
                     t!("shelf.copy_here").into_owned(),
                     Some(to_here(false)),
                 )
                 .when(can, |d| {
-                    d.on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
+                    let shelf_id = shelf_id.clone();
+                    d.on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
                         this.run_shelf_action(
-                            &SidebarAction::ShelfToHere { is_move: false },
+                            &SidebarAction::ShelfToHere {
+                                shelf_id: shelf_id.clone(),
+                                is_move: false,
+                            },
                             window,
                             cx,
                         );
@@ -1056,15 +1021,19 @@ impl Sidebar {
             )
             .child(
                 button(
-                    "shelf-move-here",
+                    format!("shelf-move-here-{shelf_id}"),
                     Icon::Cut,
                     t!("shelf.move_here").into_owned(),
                     Some(to_here(true)),
                 )
                 .when(can, |d| {
-                    d.on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
+                    let shelf_id = shelf_id.clone();
+                    d.on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
                         this.run_shelf_action(
-                            &SidebarAction::ShelfToHere { is_move: true },
+                            &SidebarAction::ShelfToHere {
+                                shelf_id: shelf_id.clone(),
+                                is_move: true,
+                            },
                             window,
                             cx,
                         );
@@ -1074,15 +1043,23 @@ impl Sidebar {
             .child(
                 // Just its icon, so the three fit one row of the sidebar; the label is the
                 // tooltip and what screen readers say.
-                IconButton::new("shelf-clear", Icon::Close, t!("shelf.clear_short").into_owned())
+                IconButton::new(
+                    format!("shelf-clear-{shelf_id}"),
+                    Icon::Close,
+                    t!("shelf.clear_short").into_owned(),
+                )
                     .size(IconButtonSize::Small)
                     .icon_color(theme::text_subtle())
                     .into_div()
                     .tooltip(crate::workspace::tooltip(t!("shelf.clear_short").into_owned()))
                 // Set a little apart from the two that act on the folder.
                 .ml(theme::s_8())
-                .on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
-                    this.run_shelf_action(&SidebarAction::ShelfClear, window, cx);
+                .on_click(self.on_window(move |this, _: &ClickEvent, window, cx| {
+                    this.run_shelf_action(
+                        &SidebarAction::ShelfClear(shelf_id.clone()),
+                        window,
+                        cx,
+                    );
                 })),
             )
             .into_any_element()
@@ -1093,6 +1070,32 @@ impl Sidebar {
 /// padding, the chevron's box and the gap after it.
 fn item_indent() -> gpui::Pixels {
     theme::s_4() + theme::s_20() + theme::s_4()
+}
+
+fn parse_roots(text: &str) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for root in text
+        .split(';')
+        .map(str::trim)
+        .filter(|root| !root.is_empty())
+    {
+        let path = PathBuf::from(root);
+        if !roots
+            .iter()
+            .any(|existing| arke_core::path::key(existing) == arke_core::path::key(&path))
+        {
+            roots.push(path);
+        }
+    }
+    roots
+}
+
+fn join_roots(roots: &[PathBuf]) -> String {
+    roots
+        .iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The folder an item is in, as a path (a drive root keeps its full name, `D:\`).
@@ -1123,5 +1126,15 @@ mod tests {
             ..item
         };
         assert_eq!(item_kind(&dir), FileKind::Folder);
+    }
+
+    #[test]
+    fn parses_multiple_roots_and_ignores_duplicates() {
+        let roots = parse_roots(r"D:\Movies; E:\4K Archive; D:\Movies");
+        assert_eq!(
+            roots,
+            [PathBuf::from(r"D:\Movies"), PathBuf::from(r"E:\4K Archive")]
+        );
+        assert_eq!(parse_roots(&join_roots(&roots)), roots);
     }
 }

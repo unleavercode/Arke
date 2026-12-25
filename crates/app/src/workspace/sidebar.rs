@@ -15,6 +15,7 @@
 //! Undo on a toast.
 //! The context menu is the sidebar's own small menu (open in new tab, pin, favorites, ...).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -180,12 +181,28 @@ pub(super) enum SidebarAction {
     ToggleFollow(bool),
     /// Copy or move the shelf's items into the active tab's folder.
     ShelfToHere {
+        shelf_id: String,
         is_move: bool,
     },
-    ShelfClear,
-    ShelfRemove(PathBuf),
+    ShelfClear(String),
+    ShelfRemove {
+        shelf_id: String,
+        path: PathBuf,
+    },
     /// Go to a shelf item's folder and select it.
     ShelfReveal(PathBuf),
+    /// Open a named shelf in the active Explorer pane.
+    ShelfOpen(String),
+    /// Create a new manual or smart shelf.
+    ShelfCreate {
+        smart: bool,
+    },
+    /// Toggle the smart rule editor for a named shelf.
+    ShelfRule(String),
+    /// Rename a custom shelf.
+    ShelfRename(String),
+    /// Delete a custom shelf.
+    ShelfDelete(String),
     /// A file (a recent file on Home): open it, go to it in its folder, copy its path, show its
     /// properties.
     OpenFile(PathBuf),
@@ -457,6 +474,8 @@ pub(crate) struct Sidebar {
     pub(super) favorite_drag: super::tabdrag::FavoriteDrag,
     /// The shelf's items are shown in the sidebar.
     pub(super) shelf_open: bool,
+    /// Expanded custom shelves; the built-in shelf keeps its legacy rail state above.
+    pub(super) shelf_open_custom: HashSet<String>,
     /// Ctrl+B or the button just expanded the sidebar: it slides out from the column of icons
     /// (see `Sidebar::render_full_sidebar`).
     pub(super) expand_cue: crate::motion::Cue,
@@ -568,6 +587,7 @@ impl Sidebar {
             places_divider: None,
             favorite_drag: super::tabdrag::FavoriteDrag::default(),
             shelf_open: false,
+            shelf_open_custom: HashSet::new(),
             expand_cue: crate::motion::Cue::default(),
             places_scroll: ScrollHandle::new(),
             tabs_scroll: ScrollHandle::new(),
@@ -968,7 +988,9 @@ impl Workspace {
             .key(key.to_owned())
             .on_add(move |added, _, cx| {
                 if let Added::Shelf(items) = added {
-                    let _ = ws.update(cx, |ws, cx| ws.add_to_shelf_from_drop(items, cx));
+                    let _ = ws.update(cx, |ws, cx| {
+                        ws.add_to_shelf_named("default".to_owned(), items, cx)
+                    });
                 }
             })
     }
@@ -990,11 +1012,16 @@ impl Workspace {
         DropPlace::new(DropTarget::Shelf, Self::tab_target(&ws))
             .key(format!("shelf-root:{id}"))
             .on_add(move |added, _, cx| {
-                if let Added::Shelf(items) = added
-                    && let Some((path, true)) = items.into_iter().find(|(_, is_dir)| *is_dir)
-                {
+                if let Added::Shelf(items) = added {
+                    let roots: Vec<PathBuf> = items
+                        .into_iter()
+                        .filter_map(|(path, is_dir)| is_dir.then_some(path))
+                        .collect();
+                    if roots.is_empty() {
+                        return;
+                    }
                     let id = id.clone();
-                    let _ = ws.update(cx, |ws, cx| ws.shelf_root_dropped(&id, path, cx));
+                    let _ = ws.update(cx, |ws, cx| ws.shelf_roots_dropped(&id, roots, cx));
                 }
             })
     }

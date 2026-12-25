@@ -126,9 +126,14 @@ impl Workspace {
             // Its row opens a submenu (`submenu.rs`).
             SidebarAction::MoreOptions(_) => {}
             SidebarAction::ShelfToHere { .. }
-            | SidebarAction::ShelfClear
-            | SidebarAction::ShelfRemove(_)
-            | SidebarAction::ShelfReveal(_) => self.run_shelf_action(&action, window, cx),
+            | SidebarAction::ShelfClear(_)
+            | SidebarAction::ShelfRemove { .. }
+            | SidebarAction::ShelfReveal(_)
+            | SidebarAction::ShelfOpen(_)
+            | SidebarAction::ShelfCreate { .. }
+            | SidebarAction::ShelfRule(_)
+            | SidebarAction::ShelfRename(_)
+            | SidebarAction::ShelfDelete(_) => self.run_shelf_action(&action, window, cx),
             SidebarAction::OpenRecycleInNewTab => self.open_recycle(true, window, cx),
             SidebarAction::EmptyRecycleBin => {
                 self.ask_recycle_whole(crate::recycle_bin::Job::Purge, window, cx);

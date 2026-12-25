@@ -13,6 +13,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use arke_core::EntryKind;
 use arke_core::format::format_size;
@@ -77,13 +78,45 @@ impl Explorer {
             .filter(|e| e.kind == EntryKind::File)
             .map(|e| e.size)
             .sum();
-        let has_folders =
-            self.shelf_id.is_none() && model.entries.iter().any(|e| e.kind == EntryKind::Dir);
+        let shelf_folders = self.shelf_id.as_ref().map(|_| {
+            model
+                .entries
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::Dir)
+                .map(|entry| entry.path_in(&model.path))
+                .collect::<Vec<_>>()
+        });
+        let has_folders = shelf_folders.as_ref().map_or_else(
+            || model.entries.iter().any(|e| e.kind == EntryKind::Dir),
+            |folders| !folders.is_empty(),
+        );
         let dir = model.path.clone();
         let shelf_id = self.shelf_id.clone();
         self.status_total.requests += 1;
         let request = self.status_total.requests;
-        let (total, walk) = if has_folders {
+        let (total, walk) = if has_folders && shelf_id.is_some() {
+            let paths = shelf_folders.unwrap_or_default();
+            let count = paths.len();
+            let completed = Arc::new(AtomicUsize::new(0));
+            let total_bytes = Arc::new(AtomicU64::new(files));
+            let known = Arc::new(AtomicBool::new(true));
+            let tx = self.events_tx.clone();
+            let walk =
+                TotalWalk::start_each(paths, Arc::clone(&self.services.fs), cx, move |_, bytes| {
+                    if let Some(bytes) = bytes {
+                        total_bytes.fetch_add(bytes, Ordering::Relaxed);
+                    } else {
+                        known.store(false, Ordering::Relaxed);
+                    }
+                    if completed.fetch_add(1, Ordering::Relaxed) + 1 == count {
+                        let bytes = known
+                            .load(Ordering::Relaxed)
+                            .then(|| total_bytes.load(Ordering::Relaxed));
+                        let _ = tx.send(AppEvent::StatusFolderTotal { request, bytes });
+                    }
+                });
+            (Total::Calculating, Some(walk))
+        } else if has_folders {
             let tx = self.events_tx.clone();
             let walk = TotalWalk::start(
                 dir.clone(),

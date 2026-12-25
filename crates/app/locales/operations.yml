@@ -4674,22 +4674,102 @@ shelf.smart_rule:
   it: Ricerca intelligente
   pl: Inteligentne wyszukiwanie
   uk: Розумний пошук
+shelf.open_main:
+  en: Open in Main View
+  zh-TW: 在主檢視中開啟
+  zh-CN: 在主视图中打开
+  de: In Hauptansicht öffnen
+  es: Abrir en la vista principal
+  pt-BR: Abrir na exibição principal
+  ja: メインビューで開く
+  ru: Открыть в основном представлении
+  fr: Ouvrir dans la vue principale
+  ko: 기본 보기에서 열기
+  th: เปิดในมุมมองหลัก
+  vi: Mở trong chế độ xem chính
+  it: Apri nella vista principale
+  pl: Otwórz w widoku głównym
+  uk: Відкрити в основному поданні
+shelf.new_smart:
+  en: New Smart Shelf
+  zh-TW: 新增智慧暫存架
+  zh-CN: 新建智能暂存架
+  de: Neue intelligente Ablage
+  es: Nueva bandeja inteligente
+  pt-BR: Nova prateleira inteligente
+  ja: 新しいスマートシェルフ
+  ru: Новая умная полка
+  fr: Nouvelle étagère intelligente
+  ko: 새 스마트 임시 보관함
+  th: ชั้นวางอัจฉริยะใหม่
+  vi: Ngăn tạm thông minh mới
+  it: Nuovo scaffale intelligente
+  pl: Nowa inteligentna półka
+  uk: Нова розумна полиця
+shelf.edit_smart:
+  en: Edit Smart Search
+  zh-TW: 編輯智慧搜尋
+  zh-CN: 编辑智能搜索
+  de: Intelligente Suche bearbeiten
+  es: Editar búsqueda inteligente
+  pt-BR: Editar busca inteligente
+  ja: スマート検索を編集
+  ru: Изменить умный поиск
+  fr: Modifier la recherche intelligente
+  ko: 스마트 검색 편집
+  th: แก้ไขการค้นหาอัจฉริยะ
+  vi: Chỉnh sửa tìm kiếm thông minh
+  it: Modifica ricerca intelligente
+  pl: Edytuj inteligentne wyszukiwanie
+  uk: Змінити розумний пошук
+shelf.set_smart:
+  en: Set Smart Search
+  zh-TW: 設定智慧搜尋
+  zh-CN: 设置智能搜索
+  de: Intelligente Suche festlegen
+  es: Configurar búsqueda inteligente
+  pt-BR: Definir busca inteligente
+  ja: スマート検索を設定
+  ru: Настроить умный поиск
+  fr: Définir la recherche intelligente
+  ko: 스마트 검색 설정
+  th: ตั้งค่าการค้นหาอัจฉริยะ
+  vi: Thiết lập tìm kiếm thông minh
+  it: Imposta ricerca intelligente
+  pl: Ustaw inteligentne wyszukiwanie
+  uk: Налаштувати розумний пошук
 shelf.smart_root:
-  en: Root folder
+  en: Root folders
   zh-TW: 根資料夾
   zh-CN: 根文件夹
   de: Stammordner
-  es: Carpeta raíz
-  pt-BR: Pasta raiz
+  es: Carpetas raíz
+  pt-BR: Pastas raiz
   ja: ルート フォルダー
-  ru: "Корневая папка"
-  fr: "Dossier racine"
-  ko: "루트 폴더"
-  th: "โฟลเดอร์ราก"
+  ru: Корневые папки
+  fr: Dossiers racines
+  ko: 루트 폴더
+  th: โฟลเดอร์ราก
   vi: Thư mục gốc
-  it: Cartella radice
-  pl: Folder główny
-  uk: Коренева папка
+  it: Cartelle radice
+  pl: Foldery główne
+  uk: Кореневі папки
+shelf.smart_roots:
+  en: Root folders (separate with ;)
+  zh-TW: 根資料夾（以 ; 分隔）
+  zh-CN: 根文件夹（用 ; 分隔）
+  de: Stammordner (mit ; trennen)
+  es: Carpetas raíz (separadas con ;)
+  pt-BR: Pastas raiz (separadas por ;)
+  ja: ルートフォルダー（; で区切る）
+  ru: Корневые папки (разделяйте ; )
+  fr: Dossiers racines (séparés par ;)
+  ko: 루트 폴더 (;로 구분)
+  th: โฟลเดอร์ราก (คั่นด้วย ;)
+  vi: Thư mục gốc (phân tách bằng ;)
+  it: Cartelle radice (separate da ;)
+  pl: Foldery główne (oddzielone ;)
+  uk: Кореневі папки (розділяйте ;)
 shelf.smart_query:
   en: Search query (for example res:4k)
   zh-TW: 搜尋查詢（例如 res:4k）
@@ -4706,6 +4786,22 @@ shelf.smart_query:
   it: Query di ricerca (ad esempio res:4k)
   pl: Zapytanie (na przykład res:4k)
   uk: Пошуковий запит (наприклад, res:4k)
+shelf.apply:
+  en: Apply
+  zh-TW: 套用
+  zh-CN: 应用
+  de: Anwenden
+  es: Aplicar
+  pt-BR: Aplicar
+  ja: 適用
+  ru: Применить
+  fr: Appliquer
+  ko: 적용
+  th: ใช้
+  vi: Áp dụng
+  it: Applica
+  pl: Zastosuj
+  uk: Застосувати
 shelf.refresh:
   en: Refresh
   zh-TW: 重新整理
