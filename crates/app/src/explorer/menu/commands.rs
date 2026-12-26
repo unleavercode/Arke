@@ -29,24 +29,20 @@ fn resolve_vlc_paths(vlc_path: &str) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         let mut candidates = Vec::new();
-        for root in [windows_registry::LOCAL_MACHINE, windows_registry::CURRENT_USER] {
-            if let Ok(key) = root.open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe")
-                && let Ok(val) = key.get_string("")
-            {
-                let clean = val.trim().trim_matches('"');
-                if !clean.is_empty() {
-                    candidates.push(PathBuf::from(clean));
-                }
+        for key in [
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe",
+            r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe",
+        ] {
+            if let Some(val) = query_windows_reg_value(key, None) {
+                candidates.push(PathBuf::from(val));
             }
-            for sub in [r"SOFTWARE\VideoLAN\VLC", r"SOFTWARE\WOW6432Node\VideoLAN\VLC"] {
-                if let Ok(key) = root.open(sub)
-                    && let Ok(dir) = key.get_string("InstallDir")
-                {
-                    let clean = dir.trim().trim_matches('"');
-                    if !clean.is_empty() {
-                        candidates.push(PathBuf::from(clean).join("vlc.exe"));
-                    }
-                }
+        }
+        for key in [
+            r"HKLM\SOFTWARE\VideoLAN\VLC",
+            r"HKLM\SOFTWARE\WOW6432Node\VideoLAN\VLC",
+        ] {
+            if let Some(dir) = query_windows_reg_value(key, Some("InstallDir")) {
+                candidates.push(PathBuf::from(dir).join("vlc.exe"));
             }
         }
         candidates.push(PathBuf::from("vlc.exe"));
@@ -790,7 +786,7 @@ impl Explorer {
     }
 }
 
-fn probe_video_duration_secs(path: &Path) -> Option<f64> {
+fn probe_video_duration_secs(path: &std::path::Path) -> Option<f64> {
     let mut ffprobe = std::process::Command::new("ffprobe");
     #[cfg(windows)]
     {
@@ -819,4 +815,33 @@ fn probe_video_duration_secs(path: &Path) -> Option<f64> {
         .parse::<f64>()
         .ok()?;
     (duration.is_finite() && duration > 0.0).then_some(duration)
+}
+
+#[cfg(windows)]
+fn query_windows_reg_value(key: &str, value_name: Option<&str>) -> Option<String> {
+    use std::os::windows::process::CommandExt as _;
+    let mut cmd = std::process::Command::new("reg");
+    cmd.creation_flags(0x0800_0000).arg("query").arg(key);
+    match value_name {
+        Some(name) => {
+            cmd.args(["/v", name]);
+        }
+        None => {
+            cmd.arg("/ve");
+        }
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = std::str::from_utf8(&output.stdout).ok()?;
+    for line in stdout.lines() {
+        if let Some((_, rest)) = line.split_once("REG_SZ") {
+            let clean = rest.trim().trim_matches('"');
+            if !clean.is_empty() {
+                return Some(clean.to_owned());
+            }
+        }
+    }
+    None
 }
