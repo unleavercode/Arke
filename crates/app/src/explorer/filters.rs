@@ -625,24 +625,29 @@ impl Explorer {
             let at = cursor == Some(PanelItem::Filter(facet));
             self.filter_button(facet, at, cx)
         });
+        let add_smart_shelf = t!("filter.add_smart_shelf").into_owned();
         let smart = div()
             .id("new-smart-shelf")
             .h(theme::h_ctl_md())
-            .pl(theme::s_12())
-            .pr(theme::s_8())
+            .w(theme::h_ctl_md())
             .flex()
             .flex_none()
             .items_center()
-            .gap(theme::s_6())
+            .justify_center()
             .rounded(theme::r_8())
             .border_1()
             .border_color(theme::line_strong())
             .cursor_pointer()
-            .text_size(theme::fs_12())
-            .text_color(theme::text())
             .bg(theme::wash())
             .hover(|s| s.bg(theme::wash_strong()))
-            .child("+ New smart shelf")
+            .a11y_button(add_smart_shelf.clone())
+            .tooltip_below(add_smart_shelf)
+            .child(
+                svg()
+                    .path(Icon::Pin.path())
+                    .size(theme::icon())
+                    .text_color(theme::text()),
+            )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.create_smart_shelf(cx);
             }));
@@ -660,7 +665,7 @@ impl Explorer {
                     .items_center()
                     .justify_between()
                     .gap(theme::s_8())
-                    .child(div().flex().flex_wrap().gap(theme::s_8()).children(buttons))
+                    .child(div().flex().flex_none().gap(theme::s_8()).children(buttons))
                     .child(smart),
             )
             .child(self.contents_row(cursor == Some(PanelItem::Contents), cx))

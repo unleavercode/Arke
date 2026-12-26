@@ -1083,6 +1083,8 @@ filter.quick_4k:
   en: Toggle the 4K video filter
 filter.pin_search:
   en: Pin search to Favorites
+filter.add_smart_shelf:
+  en: Add to new smart shelf
 filter.section:
   en: Filters
   zh-TW: 篩選條件
