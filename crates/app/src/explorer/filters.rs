@@ -1,3 +1,4 @@
+use crate::workspace::tooltips::TooltipBelowExt as _;
 //! The filter section of the search panel (Type, Size, Date modified, Contents) and the content
 //! search for "this folder".
 //!
