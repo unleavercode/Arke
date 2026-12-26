@@ -49,7 +49,9 @@ fn resolve_vlc_paths(vlc_path: &str) -> Vec<PathBuf> {
         candidates.push(PathBuf::from(r"C:\Program Files\VLC\vlc.exe"));
         candidates.push(PathBuf::from(r"C:\Program Files (x86)\VLC\vlc.exe"));
         candidates.push(PathBuf::from(r"C:\Program Files\VideoLAN\VLC\vlc.exe"));
-        candidates.push(PathBuf::from(r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe"));
+        candidates.push(PathBuf::from(
+            r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
+        ));
         if let Ok(profile) = std::env::var("USERPROFILE") {
             candidates.push(PathBuf::from(profile).join(r"scoop\apps\vlc\current\vlc.exe"));
         }
@@ -684,6 +686,9 @@ impl Explorer {
                 command
                     .arg("--fullscreen")
                     .arg(format!("--start-time={timestamp}"));
+                if let Some(crop) = ultrawide_vlc_crop_arg() {
+                    command.arg(crop);
+                }
                 command.arg(&path);
                 #[cfg(windows)]
                 {
@@ -841,6 +846,22 @@ fn query_windows_reg_value(key: &str, value_name: Option<&str>) -> Option<String
             if !clean.is_empty() {
                 return Some(clean.to_owned());
             }
+        }
+    }
+    None
+}
+
+fn ultrawide_vlc_crop_arg() -> Option<String> {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetSystemMetrics(index: i32) -> i32;
+        }
+        let w = unsafe { GetSystemMetrics(0) };
+        let h = unsafe { GetSystemMetrics(1) };
+        if w > 0 && h > 0 && (w as f64 / h as f64) > 1.85 {
+            return Some(format!("--crop={w}:{h}"));
         }
     }
     None
