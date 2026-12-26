@@ -1,4 +1,3 @@
-use crate::workspace::tooltips::TooltipBelowExt as _;
 //! The filter section of the search panel (Type, Size, Date modified, Contents) and the content
 //! search for "this folder".
 //!
@@ -12,6 +11,7 @@ use crate::workspace::tooltips::TooltipBelowExt as _;
 //! matches into the filtered list; "subfolders" does it in the search service. "This PC" can't
 //! (the index has names only), which the Contents switch and the result area say.
 
+use crate::workspace::TooltipBelowExt as _;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
