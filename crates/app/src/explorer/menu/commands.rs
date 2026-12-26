@@ -861,7 +861,7 @@ fn ultrawide_vlc_crop_arg() -> Option<String> {
         let w = unsafe { GetSystemMetrics(0) };
         let h = unsafe { GetSystemMetrics(1) };
         if w > 0 && h > 0 && (w as f64 / h as f64) > 1.85 {
-            return Some(format!("--crop={w}:{h}"));
+            let ratio = w as f64 / h as f64; return Some(if ratio >= 3.0 { "--crop=32:9".to_owned() } else { "--crop=21:9".to_owned() });
         }
     }
     None
