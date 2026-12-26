@@ -205,6 +205,7 @@ impl Sidebar {
         }) {
             log::warn!("could not refresh smart shelf: {error}");
         }
+        self.shelf_rule_editor = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }

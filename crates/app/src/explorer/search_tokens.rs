@@ -40,7 +40,7 @@ impl Explorer {
         let Some(root) = self.current_path().map(std::path::Path::to_path_buf) else {
             return;
         };
-        let query = self.box_query(cx).trim().to_owned();
+        let query = self.query.trim().to_owned();
         if query.is_empty() {
             return;
         }
