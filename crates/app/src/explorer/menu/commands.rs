@@ -28,11 +28,39 @@ fn resolve_vlc_paths(vlc_path: &str) -> Vec<PathBuf> {
     }
     #[cfg(windows)]
     {
-        vec![
-            PathBuf::from("vlc.exe"),
-            PathBuf::from(r"C:\Program Files\VideoLAN\VLC\vlc.exe"),
-            PathBuf::from(r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe"),
-        ]
+        let mut candidates = Vec::new();
+        for root in [windows_registry::LOCAL_MACHINE, windows_registry::CURRENT_USER] {
+            if let Ok(key) = root.open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vlc.exe")
+                && let Ok(val) = key.get_string("")
+            {
+                let clean = val.trim().trim_matches('"');
+                if !clean.is_empty() {
+                    candidates.push(PathBuf::from(clean));
+                }
+            }
+            for sub in [r"SOFTWARE\VideoLAN\VLC", r"SOFTWARE\WOW6432Node\VideoLAN\VLC"] {
+                if let Ok(key) = root.open(sub)
+                    && let Ok(dir) = key.get_string("InstallDir")
+                {
+                    let clean = dir.trim().trim_matches('"');
+                    if !clean.is_empty() {
+                        candidates.push(PathBuf::from(clean).join("vlc.exe"));
+                    }
+                }
+            }
+        }
+        candidates.push(PathBuf::from("vlc.exe"));
+        candidates.push(PathBuf::from(r"C:\Program Files\VLC\vlc.exe"));
+        candidates.push(PathBuf::from(r"C:\Program Files (x86)\VLC\vlc.exe"));
+        candidates.push(PathBuf::from(r"C:\Program Files\VideoLAN\VLC\vlc.exe"));
+        candidates.push(PathBuf::from(r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe"));
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            candidates.push(PathBuf::from(profile).join(r"scoop\apps\vlc\current\vlc.exe"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join(r"Programs\VideoLAN\VLC\vlc.exe"));
+        }
+        candidates
     }
     #[cfg(not(windows))]
     {
@@ -566,32 +594,50 @@ impl Explorer {
         let Some(model) = self.model.as_ref() else {
             return;
         };
-        let files: Vec<(usize, arke_core::Entry)> = model
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| !entry.is_dir_like())
-            .map(|(ix, entry)| (ix, entry.clone()))
-            .collect();
-        if files.is_empty() {
+        let mut files: Vec<(usize, PathBuf, arke_core::Entry)> = Vec::new();
+        let mut videos: Vec<(usize, PathBuf, arke_core::Entry)> = Vec::new();
+        for (ix, entry) in model.entries.iter().enumerate() {
+            let entry_path = entry.path_in(&model.path);
+            if entry.is_dir_like() {
+                if let Ok(read_dir) = std::fs::read_dir(&entry_path) {
+                    for child in read_dir.flatten() {
+                        let child_path = child.path();
+                        let Ok(meta) = child.metadata() else {
+                            continue;
+                        };
+                        if !meta.is_file() {
+                            continue;
+                        }
+                        let ext = child_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("");
+                        if arke_core::filetype::kind_for_extension(ext)
+                            == arke_core::filetype::FileKind::Video
+                        {
+                            videos.push((ix, child_path, entry.clone()));
+                        }
+                    }
+                }
+            } else {
+                if arke_core::filetype::kind_for_extension(entry.extension())
+                    == arke_core::filetype::FileKind::Video
+                {
+                    videos.push((ix, entry_path.clone(), entry.clone()));
+                }
+                files.push((ix, entry_path, entry.clone()));
+            }
+        }
+        let pool = if videos.is_empty() { &files } else { &videos };
+        if pool.is_empty() {
             return;
         }
-        let videos: Vec<(usize, arke_core::Entry)> = files
-            .iter()
-            .filter(|(_, entry)| {
-                arke_core::filetype::kind_for_extension(entry.extension())
-                    == arke_core::filetype::FileKind::Video
-            })
-            .cloned()
-            .collect();
-        let pool = if videos.is_empty() { &files } else { &videos };
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64);
         let seed = nanos ^ ((std::process::id() as u64) << 32);
         let ix = (seed % pool.len() as u64) as usize;
-        let (view_ix, entry) = pool[ix].clone();
-        let path = entry.path_in(&model.path);
+        let (view_ix, path, entry) = pool[ix].clone();
 
         self.move_cursor_to(view_ix, cx);
 
@@ -612,28 +658,31 @@ impl Explorer {
         let percentages = crate::settings::parse_video_thumbnail_percentages(
             &settings.video_thumbnail_percentages,
         );
-        let duration = crate::media::video_duration(&path, &entry, &percentages).unwrap_or(0.0);
-        let timestamp = if duration > 0.0 {
-            let low = (duration * 0.05).floor().max(0.0) as u64;
-            let high = (duration * 0.85).floor().max(low as f64) as u64;
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos() as u64);
-            if high == low {
-                low
-            } else {
-                low + nanos % (high - low + 1)
-            }
-        } else {
-            0
-        };
-
+        let cached_duration = crate::media::video_duration(&path, &entry, &percentages);
         let vlcs = resolve_vlc_paths(&settings.vlc_path);
         let path_for_fallback = path.clone();
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         let sort = self.sort;
         spawn_thread("vlc-random-moment", move || {
+            let duration = cached_duration
+                .or_else(|| probe_video_duration_secs(&path))
+                .unwrap_or(0.0);
+            let timestamp = if duration >= 15.0 {
+                let low = (duration * 0.05).floor().max(1.0) as u64;
+                let max_end = (duration - 10.0).max(low as f64);
+                let high = (duration * 0.85).min(max_end).floor().max(low as f64) as u64;
+                let nanos = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos() as u64);
+                if high <= low {
+                    low
+                } else {
+                    low + nanos % (high - low + 1)
+                }
+            } else {
+                0
+            };
             for vlc in vlcs {
                 let mut command = std::process::Command::new(vlc);
                 command
@@ -739,4 +788,35 @@ impl Explorer {
             crate::properties::open(services, targets, cx);
         });
     }
+}
+
+fn probe_video_duration_secs(path: &Path) -> Option<f64> {
+    let mut ffprobe = std::process::Command::new("ffprobe");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        ffprobe.creation_flags(0x0800_0000);
+    }
+    let output = ffprobe
+        .stderr(std::process::Stdio::null())
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let duration = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    (duration.is_finite() && duration > 0.0).then_some(duration)
 }
